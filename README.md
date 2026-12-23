@@ -17,6 +17,14 @@ AI 마케팅 에이전트 웹앱입니다. 기존 서비스의 **구조와 기�
 - 방송·PPL 섭외: 매체 필터, 단가 범위, 추천 신청 → 서버에 리드 저장
 - 플로팅 상담 패널 (메인 대화와 맥락 공유), 반응형
 - 관리자 페이지(`/admin`): 대시보드 통계, 상담 신청 상태 관리, 채팅 대화 기록 조회, 서비스·가격표·매체 CRUD
+- 회원·주문·결제:
+  - 이메일+비밀번호 가입/로그인 (scrypt 해시+솔트 저장, 회원 세션은 관리자 세션과 분리)
+  - 장바구니 → 주문서(연락처·요청사항·포인트 사용) → 결제 → 마이페이지 주문 내역
+  - 주문 상태 흐름: 주문접수 → 결제대기 → 결제완료 → 진행중 → 완료 / 취소
+  - 결제 모듈(`payment.js`) 분리: `TOSS_SECRET_KEY`가 있으면 토스페이먼츠 승인 API 호출,
+    없으면 테스트 결제 모드(모의 승인, 실제 돈이 움직이지 않음)
+  - 포인트: 가입 1,000P, 결제액 1% 적립, 주문 시 사용, 취소 시 반환·적립 회수
+  - 관리자: 회원 목록, 주문 목록·상태 변경, 대시보드 회원 수·주문 수·매출 합계
 
 ## 실행 방법
 
@@ -53,6 +61,29 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 - 매장 진단 실행은 `data/diagnoses.json`에, 채팅 대화는 `data/conversations.json`에 기록됩니다. 리드와 함께 `.gitignore`에 포함되어 있습니다.
 - 대화 기록 탭에서 세션별 대화 내용과 추천·진단·견적 카드를 확인할 수 있습니다.
 
+## 회원·주문·결제
+
+사이드바의 로그인 버튼으로 가입/로그인합니다. 가격표와 서비스 카드의 **주문하기**로
+장바구니에 담고, 주문서에서 연락처·요청사항·포인트 사용액을 입력하면 주문이 생성됩니다.
+견적형 상품은 주문할 수 없고 상담으로 연결됩니다.
+
+- **취소 규칙**: 진행중 이전(주문접수/결제대기/결제완료)까지 마이페이지에서 취소할 수 있습니다.
+  결제완료 후 취소하면 사용 포인트는 반환되고 적립 포인트는 회수되며,
+  실제 PG 환불은 관리자 확인 후 처리됩니다(주문에 `refundPending` 표시).
+- **금액 검증**: 결제 금액은 서버가 주문 금액과 대조합니다. 이미 승인된 주문에 같은
+  결제 키로 다시 요청하면 중복 승인 없이 성공으로 응답합니다(멱등성).
+- **테스트 결제 모드**: `TOSS_SECRET_KEY`가 없으면 모의 승인으로 동작해 전체 흐름을
+  검증할 수 있습니다. 화면에도 테스트 모드임이 표시됩니다.
+- **토스페이먼츠 연동**: `TOSS_CLIENT_KEY`(프론트 결제위젯용)와 `TOSS_SECRET_KEY`(서버 승인용)를
+  환경변수로 설정하면 실제 결제 흐름으로 바뀝니다. 시크릿 키는 절대 프론트로 내려보내지 않습니다.
+
+```bash
+TOSS_CLIENT_KEY=live_ck_... TOSS_SECRET_KEY=live_sk_... node server.js
+```
+
+회원·주문·포인트 데이터는 `data/users.json`, `data/orders.json`, `data/points.json`에
+저장되며 개인정보·비밀번호 해시가 담기므로 `.gitignore`에 포함되어 있습니다.
+
 ## API 목록
 
 | 메서드 | 경로 | 설명 |
@@ -67,6 +98,17 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 | GET | `/api/chat/history?sessionId=` | 세션 대화 히스토리 복원 |
 | POST | `/api/chat/reset` | 새 세션으로 초기화 `{biz}` |
 | POST | `/api/chat` | 에이전트 채팅 `{message, biz, sessionId}` → `{sessionId, reply, stage, slots, cards, quickReplies, engine}` (카드: 추천/진단/견적) |
+| POST | `/api/auth/signup` | 회원가입 `{email, password, name, bizName, bizType}` → 세션 쿠키 + 가입 포인트 |
+| POST | `/api/auth/login` / `/api/auth/logout` | 로그인 / 로그아웃 |
+| GET/PATCH | `/api/auth/me` | 내 정보 조회 / 수정 (이름·사업명·사업 유형) |
+| POST | `/api/auth/change-password` | 비밀번호 변경 `{currentPassword, newPassword}` |
+| GET | `/api/points` | 포인트 잔액·내역 |
+| POST | `/api/orders` | 주문 생성 `{items:[{priceId, qty}], contact, request, pointsUsed}` (금액은 서버 계산) |
+| GET | `/api/orders` / `/api/orders/:id` | 내 주문 목록 / 상세 (본인 것만) |
+| POST | `/api/orders/:id/cancel` | 주문 취소 (진행중 이전까지) |
+| GET | `/api/payments/config` | 결제 모드·클라이언트 키 (시크릿 제외) |
+| POST | `/api/payments/confirm` | 결제 승인 `{orderId, paymentKey, amount}` (금액 대조·멱등성) |
+| POST | `/api/payments/fail` | 결제 실패/취소 콜백 기록 |
 
 ### 관리자 API (로그인 쿠키 필요, 없으면 401)
 
@@ -83,6 +125,9 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 | GET/POST/PUT/DELETE | `/api/admin/services` | 서비스 카탈로그 CRUD (`data/services.json` 저장) |
 | GET/POST/PUT/DELETE | `/api/admin/prices` | 가격표 CRUD (`data/prices.json` 저장) |
 | GET/POST/PUT/DELETE | `/api/admin/media` | 매체 CRUD (`data/media.json` 저장) |
+| GET | `/api/admin/users` | 회원 목록 (포인트·주문 수 포함, 비밀번호 해시 제외) |
+| GET | `/api/admin/orders?status=` | 주문 목록 |
+| PATCH | `/api/admin/orders` | `{id, status}` 주문 상태 변경 (취소 시 포인트 정산) |
 
 데이터 파일: `data/services.json`, `data/prices.json`, `data/media.json` (관리자 페이지에서 수정하면 즉시 반영).
 리드 파일 `data/leads.json`, 진단 기록 `data/diagnoses.json`, 대화 기록 `data/conversations.json`은 개인정보가 담길 수 있어 `.gitignore`에 포함되어 있습니다.
@@ -96,6 +141,8 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 | `GEMINI_MODEL` | `gemini-2.5-flash` | 사용할 Gemini 모델 |
 | `ADMIN_PASSWORD` | (없음 → 개발용 `admin1234` + 경고) | 관리자 페이지 비밀번호. 배포 전 필수 설정 |
 | `SESSION_SECRET` | (서버 시작마다 무작위) | 세션 쿠키 서명 키. 고정하면 재시작 후에도 로그인 유지 |
+| `TOSS_CLIENT_KEY` | (없음) | 토스페이먼츠 클라이언트 키 (프론트 결제위젯용) |
+| `TOSS_SECRET_KEY` | (없음 → 테스트 결제 모드) | 토스페이먼츠 시크릿 키 (서버 승인용). 설정 시 실제 결제 |
 
 ## 배포
 

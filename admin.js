@@ -35,6 +35,7 @@ $("#logoutBtn").onclick = async () => {
 
 /* ---------- 탭 ---------- */
 const loaders = { dashboard: loadDashboard, leads: loadLeads, conversations: loadConversations,
+  users: loadUsers, orders: loadOrders,
   services: () => loadCollection("services"), prices: () => loadCollection("prices"),
   media: () => loadCollection("media") };
 $("#tabs").addEventListener("click", e => {
@@ -53,6 +54,9 @@ async function loadDashboard(){
     [s.leads.total, "상담 신청 (신규 " + s.leads.byStatus["신규"] + ")"],
     [s.diagnoses.total, "진단 실행" + (s.diagnoses.avgScore !== null ? " · 평균 " + s.diagnoses.avgScore + "점" : "")],
     [s.conversations ? s.conversations.total : 0, "채팅 대화"],
+    [s.users ? s.users.total : 0, "회원"],
+    [s.orders ? s.orders.total : 0, "주문"],
+    [s.orders ? won(s.orders.salesTotal) : "0원", "매출 합계 (결제완료 이상)"],
     [s.services, "서비스"], [s.prices, "가격 항목"], [s.media, "매체"],
   ];
   $("#statCards").innerHTML = cards.map(([n, label]) =>
@@ -128,6 +132,49 @@ async function loadConversationDetail(id){
         : x.type === "diagnosis" ? `진단 ${x.total}점`
         : x.type === "quote" ? "견적 " + esc(x.rangeLabel) : esc(x.type)).join(" · ")}</p>` : "") +
       `</div>`).join("");
+}
+
+
+/* ---------- 회원 / 주문 ---------- */
+async function loadUsers(){
+  const { users } = await api("/api/admin/users");
+  if (!users.length) { $("#userTable").innerHTML = '<div class="empty">회원이 없습니다.</div>'; return; }
+  $("#userTable").innerHTML = `<table><thead><tr>
+    <th>가입일</th><th>이메일</th><th>이름/사업명</th><th>사업 유형</th><th>포인트</th><th>주문</th></tr></thead><tbody>` +
+    users.map(u => `<tr><td>${fmtDate(u.createdAt)}</td>
+      <td><strong>${esc(u.email)}</strong></td>
+      <td>${esc(u.name || "-")}${u.bizName ? "<br>" + esc(u.bizName) : ""}</td>
+      <td>${esc(BIZ_LABELS[u.bizType] || u.bizType)}</td>
+      <td>${Number(u.pointBalance).toLocaleString("ko-KR")}P</td>
+      <td>${u.orderCount}건</td></tr>`).join("") + "</tbody></table>";
+}
+$("#orderStatusFilter").onchange = loadOrders;
+async function loadOrders(){
+  const status = $("#orderStatusFilter").value;
+  const { orders } = await api("/api/admin/orders" + (status ? "?status=" + encodeURIComponent(status) : ""));
+  if (!orders.length) { $("#orderTable").innerHTML = '<div class="empty">주문이 없습니다.</div>'; return; }
+  const statuses = ["주문접수", "결제대기", "결제완료", "진행중", "완료", "취소"];
+  $("#orderTable").innerHTML = `<table><thead><tr>
+    <th>주문일</th><th>주문번호/회원</th><th>항목</th><th>금액</th><th>상태</th></tr></thead><tbody>` +
+    orders.map(o => `<tr><td>${fmtDate(o.createdAt)}</td>
+      <td><strong>${esc(o.id)}</strong><br>${esc(o.userEmail || "")}<br>
+        <span class="muted">${esc(o.contact || "")}</span>
+        ${o.refundPending ? '<br><span class="badge">환불 대기</span>' : ""}</td>
+      <td>${o.items.map(i => esc(i.title) + " × " + i.qty).join("<br>")}
+        ${o.request ? `<br><span class="muted">${esc(o.request)}</span>` : ""}</td>
+      <td>${won(o.totalAmount)}<br><span class="muted">포인트 -${Number(o.pointsUsed||0).toLocaleString("ko-KR")}P
+        / 적립 +${Number(o.pointsEarned||0).toLocaleString("ko-KR")}P</span>
+        ${o.payment ? `<br><span class="muted">${esc(o.payment.method || "")}</span>` : ""}</td>
+      <td><select data-order-status="${esc(o.id)}" ${o.status === "취소" ? "disabled" : ""}>
+        ${statuses.map(st => `<option ${st === o.status ? "selected" : ""}>${st}</option>`).join("")}
+      </select></td></tr>`).join("") + "</tbody></table>";
+  document.querySelectorAll("[data-order-status]").forEach(sel => sel.onchange = async () => {
+    try {
+      await api("/api/admin/orders", { method: "PATCH",
+        body: JSON.stringify({ id: sel.dataset.orderStatus, status: sel.value }) });
+      loadOrders();
+    } catch (e) { alert(e.message); loadOrders(); }
+  });
 }
 
 /* ---------- 카탈로그 CRUD ---------- */

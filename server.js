@@ -8,6 +8,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { URL } = require("url");
+const { createPaymentGateway } = require("./payment");
 
 const ROOT = __dirname;
 const PORT = process.env.PORT || 3000;
@@ -17,6 +18,12 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
 const ADMIN_PASSWORD_EFFECTIVE = ADMIN_PASSWORD || "admin1234"; // 개발용 기본값
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const SESSION_COOKIE = "mc_admin";
+const USER_COOKIE = "mc_user";
+const USER_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const ORDER_STATUSES = ["주문접수", "결제대기", "결제완료", "진행중", "완료", "취소"];
+const SIGNUP_POINT = 1000;
+const POINT_EARN_RATE = 0.01; // 결제액 1% 적립
+const paymentGateway = createPaymentGateway(process.env);
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const LEAD_STATUSES = ["신규", "상담중", "완료", "보류"];
 
@@ -27,6 +34,9 @@ const DATA_FILES = {
   leads: path.join(ROOT, "data", "leads.json"),
   diagnoses: path.join(ROOT, "data", "diagnoses.json"),
   conversations: path.join(ROOT, "data", "conversations.json"),
+  users: path.join(ROOT, "data", "users.json"),
+  orders: path.join(ROOT, "data", "orders.json"),
+  points: path.join(ROOT, "data", "points.json"),
 };
 
 function readJsonFile(file, fallback){
@@ -92,7 +102,7 @@ function passwordMatches(input){
   return crypto.timingSafeEqual(a, b);
 }
 function signSession(){
-  const payload = Buffer.from(JSON.stringify({ exp: Date.now() + SESSION_TTL_MS })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ type: "admin", exp: Date.now() + SESSION_TTL_MS })).toString("base64url");
   const sig = crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
   return payload + "." + sig;
 }
@@ -111,12 +121,95 @@ function isAdmin(req){
   const expected = crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
   const a = Buffer.from(sig), b = Buffer.from(expected);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-  try { return JSON.parse(Buffer.from(payload, "base64url").toString()).exp > Date.now(); }
+  try { const d = JSON.parse(Buffer.from(payload, "base64url").toString());
+        return d.type === "admin" && d.exp > Date.now(); }
   catch { return false; }
 }
 const sessionCookie = value =>
   `${SESSION_COOKIE}=${encodeURIComponent(value)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS/1000)}`;
 const clearCookie = `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
+
+/* ---------- 회원 / 주문 / 포인트 ---------- */
+const readUsers = () => { const a = readJsonFile(DATA_FILES.users, []); return Array.isArray(a) ? a : []; };
+const readOrders = () => { const a = readJsonFile(DATA_FILES.orders, []); return Array.isArray(a) ? a : []; };
+const readPoints = () => { const a = readJsonFile(DATA_FILES.points, []); return Array.isArray(a) ? a : []; };
+const validEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(v || "").trim());
+const normalizeEmail = v => String(v || "").trim().toLowerCase();
+
+function hashPassword(password){
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(String(password), salt, 64, { N: 16384, r: 8, p: 1 }).toString("hex");
+  return { salt, hash, algo: "scrypt", N: 16384, r: 8, p: 1 };
+}
+function verifyPassword(password, stored){
+  if (!stored || !stored.salt || !stored.hash) return false;
+  const calc = crypto.scryptSync(String(password), stored.salt, 64,
+    { N: stored.N || 16384, r: stored.r || 8, p: stored.p || 1 });
+  const expected = Buffer.from(stored.hash, "hex");
+  return calc.length === expected.length && crypto.timingSafeEqual(calc, expected);
+}
+function signUserSession(userId){
+  const payload = Buffer.from(JSON.stringify(
+    { type: "user", uid: userId, exp: Date.now() + USER_SESSION_TTL_MS })).toString("base64url");
+  const sig = crypto.createHmac("sha256", SESSION_SECRET).update("user:" + payload).digest("base64url");
+  return payload + "." + sig;
+}
+const userCookie = value =>
+  `${USER_COOKIE}=${encodeURIComponent(value)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.floor(USER_SESSION_TTL_MS/1000)}`;
+const clearUserCookie = `${USER_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
+function currentUser(req){
+  const token = parseCookies(req)[USER_COOKIE] || "";
+  const [payload, sig] = token.split(".");
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac("sha256", SESSION_SECRET).update("user:" + payload).digest("base64url");
+  const a = Buffer.from(sig), b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const d = JSON.parse(Buffer.from(payload, "base64url").toString());
+    if (d.type !== "user" || d.exp <= Date.now()) return null;
+    return readUsers().find(u => u.id === d.uid) || null;
+  } catch { return null; }
+}
+const publicUser = u => ({ id: u.id, email: u.email, name: u.name || "",
+  bizName: u.bizName || "", bizType: u.bizType || "offline", createdAt: u.createdAt });
+
+function pointBalance(userId){
+  return readPoints().filter(x => x.userId === userId)
+    .reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
+}
+function addPoint(userId, amount, reason, orderId){
+  const arr = readPoints();
+  const balanceAfter = arr.filter(x => x.userId === userId)
+    .reduce((sum, x) => sum + (Number(x.amount) || 0), 0) + amount;
+  const entry = { id: crypto.randomBytes(8).toString("hex"), userId, amount,
+                  balanceAfter, reason, orderId: orderId || null, at: new Date().toISOString() };
+  arr.push(entry); writeJsonAtomic(DATA_FILES.points, arr);
+  return entry;
+}
+function setOrderStatus(order, status, by){
+  order.status = status;
+  order.updatedAt = new Date().toISOString();
+  order.history = order.history || [];
+  order.history.push({ status, by: by || "system", at: order.updatedAt });
+}
+/* 취소 시 포인트 반환/적립 회수 (중복 방지 플래그) */
+function settleOrderPointsOnCancel(order){
+  if (order.pointsUsed > 0 && !order.pointsRefunded){
+    addPoint(order.userId, order.pointsUsed, "주문 취소 포인트 반환", order.id);
+    order.pointsRefunded = true;
+  }
+  if (order.pointsEarned > 0 && !order.pointsEarnRevoked){
+    addPoint(order.userId, -order.pointsEarned, "주문 취소 적립 회수", order.id);
+    order.pointsEarnRevoked = true;
+  }
+}
+function earnPointsForOrder(order){
+  if (order.pointsEarned > 0 || order.totalAmount <= 0) return;
+  const earn = Math.floor(order.totalAmount * POINT_EARN_RATE);
+  if (earn > 0){ addPoint(order.userId, earn, "결제 적립 1%", order.id); order.pointsEarned = earn; }
+}
+const publicOrder = o => o; // 주문에는 민감정보 없음 (결제 키는 paymentKey만 보관)
+
 
 /* ---------- 매장 진단: 입력 기반 결정적 점수 ---------- */
 function hashCode(s){ let h=2166136261; for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619);} return h>>>0; }
@@ -509,6 +602,8 @@ async function handleAdmin(req, res, url, p){
 
   if (p === "/api/admin/stats" && req.method === "GET"){
     const leads = readLeads(), diagnoses = readDiagnoses();
+    const users = readUsers(), orders = readOrders();
+    const paidOrders = orders.filter(o => ["결제완료", "진행중", "완료"].includes(o.status));
     const byStatus = Object.fromEntries(LEAD_STATUSES.map(s => [s, 0]));
     for (const l of leads) if (byStatus[l.status] !== undefined) byStatus[l.status]++;
     return sendJson(res, 200, {
@@ -516,6 +611,12 @@ async function handleAdmin(req, res, url, p){
       conversations: { total: conversations.length,
                        recent: conversations.slice(-5).reverse().map(convSummary) },
       services: services.length, prices: prices.length, media: media.length,
+      users: { total: users.length },
+      orders: { total: orders.length,
+                byStatus: Object.fromEntries(ORDER_STATUSES.map(st =>
+                  [st, orders.filter(o => o.status === st).length])),
+                salesTotal: paidOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0),
+                recent: orders.slice(-5).reverse() },
       diagnoses: { total: diagnoses.length,
                    avgScore: diagnoses.length
                      ? Math.round(diagnoses.reduce((s, d) => s + (d.total || 0), 0) / diagnoses.length)
@@ -562,6 +663,36 @@ async function handleAdmin(req, res, url, p){
     return sendJson(res, 200, { conversation: conv });
   }
 
+
+  if (p === "/api/admin/users" && req.method === "GET"){
+    const orders = readOrders();
+    return sendJson(res, 200, { users: readUsers().slice().reverse().map(u => ({
+      ...publicUser(u), pointBalance: pointBalance(u.id),
+      orderCount: orders.filter(o => o.userId === u.id).length })) });
+  }
+  if (p === "/api/admin/orders" && req.method === "GET"){
+    const status = url.searchParams.get("status");
+    const users = readUsers();
+    const list = readOrders().filter(o => !status || o.status === status).slice().reverse()
+      .map(o => ({ ...o, userEmail: (users.find(u => u.id === o.userId) || {}).email || "" }));
+    return sendJson(res, 200, { orders: list });
+  }
+  if (p === "/api/admin/orders" && req.method === "PATCH"){
+    const body = await readBody(req);
+    const orders = readOrders();
+    const order = orders.find(o => o.id === str(body.id, 64));
+    if (!order) return sendJson(res, 404, { error: "주문을 찾을 수 없습니다." });
+    if (!ORDER_STATUSES.includes(body.status))
+      return sendJson(res, 400, { error: "올바른 주문 상태가 아닙니다." });
+    if (order.status === "취소" && body.status !== "취소")
+      return sendJson(res, 400, { error: "취소된 주문은 되돌릴 수 없습니다." });
+    if (body.status === "취소") settleOrderPointsOnCancel(order);
+    if (body.status === "결제완료") earnPointsForOrder(order);
+    setOrderStatus(order, body.status, "admin");
+    writeJsonAtomic(DATA_FILES.orders, orders);
+    return sendJson(res, 200, { ok: true, order });
+  }
+
   const m = p.match(/^\/api\/admin\/(services|prices|media)$/);
   if (m){
     const col = COLLECTIONS[m[1]];
@@ -600,7 +731,200 @@ const server = http.createServer(async (req,res)=>{
   const p = url.pathname;
   try{
     if(p.startsWith("/api/admin/")) return await handleAdmin(req, res, url, p);
-    if(p==="/api/health") return sendJson(res,200,{ok:true,gemini:!!GEMINI_API_KEY});
+    if(p==="/api/health") return sendJson(res,200,{ok:true,gemini:!!GEMINI_API_KEY,paymentMode:paymentGateway.mode});
+
+    /* ----- 회원 ----- */
+    if(p==="/api/auth/signup" && req.method==="POST"){
+      const body=await readBody(req);
+      const email=normalizeEmail(body.email), password=String(body.password||"");
+      if(!validEmail(email)) return sendJson(res,400,{error:"이메일 형식이 올바르지 않습니다."});
+      if(password.length<8) return sendJson(res,400,{error:"비밀번호는 8자 이상이어야 합니다."});
+      const bizType=["offline","online","startup"].includes(body.bizType)?body.bizType:"offline";
+      const users=readUsers();
+      if(users.some(u=>u.email===email)) return sendJson(res,409,{error:"이미 가입된 이메일입니다."});
+      const user={id:crypto.randomBytes(10).toString("hex"),email,
+        password:hashPassword(password),name:str(body.name,60),
+        bizName:str(body.bizName,80),bizType,createdAt:new Date().toISOString()};
+      users.push(user); writeJsonAtomic(DATA_FILES.users,users);
+      addPoint(user.id,SIGNUP_POINT,"회원가입 적립",null);
+      return sendJson(res,201,{ok:true,user:publicUser(user),pointBalance:pointBalance(user.id)},
+        {"Set-Cookie":userCookie(signUserSession(user.id))});
+    }
+    if(p==="/api/auth/login" && req.method==="POST"){
+      const body=await readBody(req);
+      const user=readUsers().find(u=>u.email===normalizeEmail(body.email));
+      if(!user || !verifyPassword(body.password||"",user.password))
+        return sendJson(res,401,{error:"이메일 또는 비밀번호가 올바르지 않습니다."});
+      return sendJson(res,200,{ok:true,user:publicUser(user),pointBalance:pointBalance(user.id)},
+        {"Set-Cookie":userCookie(signUserSession(user.id))});
+    }
+    if(p==="/api/auth/logout" && req.method==="POST")
+      return sendJson(res,200,{ok:true},{"Set-Cookie":clearUserCookie});
+    if(p==="/api/auth/me" && req.method==="GET"){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"로그인이 필요합니다."});
+      return sendJson(res,200,{user:publicUser(user),pointBalance:pointBalance(user.id)});
+    }
+    if(p==="/api/auth/me" && req.method==="PATCH"){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"로그인이 필요합니다."});
+      const body=await readBody(req);
+      const users=readUsers(); const idx=users.findIndex(u=>u.id===user.id);
+      if(body.name!==undefined) users[idx].name=str(body.name,60);
+      if(body.bizName!==undefined) users[idx].bizName=str(body.bizName,80);
+      if(body.bizType!==undefined){
+        if(!["offline","online","startup"].includes(body.bizType))
+          return sendJson(res,400,{error:"사업 유형이 올바르지 않습니다."});
+        users[idx].bizType=body.bizType;
+      }
+      writeJsonAtomic(DATA_FILES.users,users);
+      return sendJson(res,200,{ok:true,user:publicUser(users[idx])});
+    }
+    if(p==="/api/auth/change-password" && req.method==="POST"){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"로그인이 필요합니다."});
+      const body=await readBody(req);
+      if(!verifyPassword(body.currentPassword||"",user.password))
+        return sendJson(res,401,{error:"현재 비밀번호가 올바르지 않습니다."});
+      if(String(body.newPassword||"").length<8)
+        return sendJson(res,400,{error:"새 비밀번호는 8자 이상이어야 합니다."});
+      const users=readUsers(); const idx=users.findIndex(u=>u.id===user.id);
+      users[idx].password=hashPassword(body.newPassword);
+      writeJsonAtomic(DATA_FILES.users,users);
+      return sendJson(res,200,{ok:true});
+    }
+    if(p==="/api/points" && req.method==="GET"){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"로그인이 필요합니다."});
+      const history=readPoints().filter(x=>x.userId===user.id).slice().reverse();
+      return sendJson(res,200,{balance:pointBalance(user.id),history});
+    }
+
+    /* ----- 주문 ----- */
+    if(p==="/api/orders" && req.method==="POST"){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"주문하려면 로그인이 필요합니다."});
+      const body=await readBody(req);
+      const itemsIn=Array.isArray(body.items)?body.items:[];
+      if(!itemsIn.length) return sendJson(res,400,{error:"주문 항목이 없습니다."});
+      const items=[]; let subtotal=0;
+      for(const it of itemsIn){
+        const price=prices.find(x=>Number(x.id)===Number(it.priceId));
+        const qty=Math.floor(Number(it.qty)||0);
+        if(!price) return sendJson(res,400,{error:"존재하지 않는 상품이 포함되어 있습니다."});
+        if(price.type==="quote") return sendJson(res,400,{error:`'${price.title}'은 견적형이라 상담 후 주문할 수 있습니다.`});
+        if(qty<1||qty>99) return sendJson(res,400,{error:"수량은 1~99개여야 합니다."});
+        const unit=price.type==="free"?0:price.price;
+        items.push({priceId:price.id,title:price.title,category:price.category,
+                    unitPrice:unit,qty,amount:unit*qty});
+        subtotal+=unit*qty;
+      }
+      const contact=str(body.contact,100);
+      if(!validContact(contact)) return sendJson(res,400,{error:"연락처 형식이 올바르지 않습니다."});
+      const pointsUsed=Math.floor(Number(body.pointsUsed)||0);
+      if(pointsUsed<0) return sendJson(res,400,{error:"사용 포인트가 올바르지 않습니다."});
+      if(pointsUsed>pointBalance(user.id)) return sendJson(res,400,{error:"포인트 잔액이 부족합니다."});
+      if(pointsUsed>subtotal) return sendJson(res,400,{error:"사용 포인트는 주문 금액을 넘을 수 없습니다."});
+      const totalAmount=subtotal-pointsUsed;
+      const now=new Date();
+      const order={id:"MC-"+now.toISOString().slice(0,10).replace(/-/g,"")+"-"+
+                     crypto.randomBytes(4).toString("hex").toUpperCase(),
+        userId:user.id,items,subtotal,pointsUsed,totalAmount,contact,
+        request:str(body.request,500),status:"결제대기",
+        payment:null,pointsEarned:0,pointsRefunded:false,pointsEarnRevoked:false,
+        history:[],createdAt:now.toISOString(),updatedAt:now.toISOString()};
+      setOrderStatus(order,"주문접수","user");
+      setOrderStatus(order,"결제대기","system");
+      if(pointsUsed>0) addPoint(user.id,-pointsUsed,"주문 포인트 사용",order.id);
+      if(totalAmount===0){ /* 무료/전액 포인트 주문은 결제 없이 완료 처리 */
+        order.payment={paymentKey:null,method:pointsUsed>0?"포인트 결제":"무료",approvedAt:now.toISOString()};
+        setOrderStatus(order,"결제완료","system");
+      }
+      const orders=readOrders(); orders.push(order); writeJsonAtomic(DATA_FILES.orders,orders);
+      return sendJson(res,201,{ok:true,order:publicOrder(order),
+                               payment:paymentGateway.publicConfig()});
+    }
+    if(p==="/api/orders" && req.method==="GET"){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"로그인이 필요합니다."});
+      return sendJson(res,200,{orders:readOrders().filter(o=>o.userId===user.id).slice().reverse()});
+    }
+    const orderMatch=p.match(/^\/api\/orders\/([A-Za-z0-9-]+)(\/cancel)?$/);
+    if(orderMatch && req.method==="GET" && !orderMatch[2]){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"로그인이 필요합니다."});
+      const order=readOrders().find(o=>o.id===orderMatch[1]);
+      if(!order || order.userId!==user.id) return sendJson(res,404,{error:"주문을 찾을 수 없습니다."});
+      return sendJson(res,200,{order:publicOrder(order)});
+    }
+    if(orderMatch && req.method==="POST" && orderMatch[2]){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"로그인이 필요합니다."});
+      const orders=readOrders();
+      const order=orders.find(o=>o.id===orderMatch[1]);
+      if(!order || order.userId!==user.id) return sendJson(res,404,{error:"주문을 찾을 수 없습니다."});
+      /* 취소 규칙: 진행중 이전(주문접수/결제대기/결제완료)까지 가능.
+         결제완료 취소 시 포인트 반환+적립 회수, PG 환불은 관리자 확인 후 처리(refundPending). */
+      if(!["주문접수","결제대기","결제완료"].includes(order.status))
+        return sendJson(res,400,{error:`'${order.status}' 상태에서는 취소할 수 없습니다. 상담으로 문의해 주세요.`});
+      if(order.status==="결제완료" && order.payment && order.payment.paymentKey)
+        order.refundPending=true;
+      settleOrderPointsOnCancel(order);
+      setOrderStatus(order,"취소","user");
+      writeJsonAtomic(DATA_FILES.orders,orders);
+      return sendJson(res,200,{ok:true,order:publicOrder(order)});
+    }
+
+    /* ----- 결제 ----- */
+    if(p==="/api/payments/config" && req.method==="GET")
+      return sendJson(res,200,paymentGateway.publicConfig());
+    if(p==="/api/payments/confirm" && req.method==="POST"){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"로그인이 필요합니다."});
+      const body=await readBody(req);
+      const orders=readOrders();
+      const order=orders.find(o=>o.id===str(body.orderId,64));
+      if(!order || order.userId!==user.id) return sendJson(res,404,{error:"주문을 찾을 수 없습니다."});
+      const amount=Math.floor(Number(body.amount));
+      const paymentKey=str(body.paymentKey,200) ||
+        (paymentGateway.mode==="test" ? paymentGateway.newTestPaymentKey() : "");
+      /* 멱등성: 이미 승인된 주문에 같은 키로 재요청하면 성공으로 응답 */
+      if(["결제완료","진행중","완료"].includes(order.status)){
+        if(order.payment && order.payment.paymentKey && order.payment.paymentKey===paymentKey)
+          return sendJson(res,200,{ok:true,duplicate:true,order:publicOrder(order)});
+        return sendJson(res,409,{error:"이미 결제된 주문입니다."});
+      }
+      if(order.status!=="결제대기")
+        return sendJson(res,400,{error:`'${order.status}' 상태에서는 결제할 수 없습니다.`});
+      if(!Number.isFinite(amount) || amount!==order.totalAmount)
+        return sendJson(res,400,{error:"결제 금액이 주문 금액과 일치하지 않습니다."});
+      let result;
+      try{ result=await paymentGateway.confirm({paymentKey,orderId:order.id,amount}); }
+      catch(e){ return sendJson(res,e.status||402,{error:e.message,code:e.code||"PAYMENT_FAILED"}); }
+      order.payment={paymentKey:result.paymentKey,method:result.method,
+                     approvedAt:result.approvedAt,mode:paymentGateway.mode};
+      earnPointsForOrder(order);
+      setOrderStatus(order,"결제완료","payment");
+      writeJsonAtomic(DATA_FILES.orders,orders);
+      return sendJson(res,200,{ok:true,order:publicOrder(order),
+                               pointBalance:pointBalance(user.id)});
+    }
+    if(p==="/api/payments/fail" && req.method==="POST"){
+      const user=currentUser(req);
+      if(!user) return sendJson(res,401,{error:"로그인이 필요합니다."});
+      const body=await readBody(req);
+      const orders=readOrders();
+      const order=orders.find(o=>o.id===str(body.orderId,64));
+      if(!order || order.userId!==user.id) return sendJson(res,404,{error:"주문을 찾을 수 없습니다."});
+      if(order.status==="결제대기"){
+        order.paymentFailure={code:str(body.code,60),message:str(body.message,200),
+                              at:new Date().toISOString()};
+        order.updatedAt=new Date().toISOString();
+        writeJsonAtomic(DATA_FILES.orders,orders);
+      }
+      return sendJson(res,200,{ok:true,order:publicOrder(order)});
+    }
+
     if(p==="/api/services" && req.method==="GET"){
       const q=url.searchParams.get("q")||"", biz=url.searchParams.get("biz"), cat=url.searchParams.get("category");
       const list=services.filter(s=>(!biz||s.biz.includes(biz))&&(!cat||s.category===cat)&&(!q||(s.title+s.desc+s.category).includes(q)));
@@ -684,6 +1008,7 @@ const server = http.createServer(async (req,res)=>{
 server.listen(PORT,()=>{
   console.log(`마켓나침반 실행 중: http://localhost:${PORT} (Gemini ${GEMINI_API_KEY?"연결됨":"미연결-규칙 기반"})`);
   console.log(`관리자 페이지: http://localhost:${PORT}/admin`);
+  console.log(`결제 모드: ${paymentGateway.mode === "toss" ? "토스페이먼츠" : "테스트(모의 승인)"}`);
   if(!ADMIN_PASSWORD)
     console.warn("⚠️  ADMIN_PASSWORD 환경변수가 없어 개발용 기본 비밀번호(admin1234)를 사용 중입니다. 배포 전 반드시 설정하세요.");
 });

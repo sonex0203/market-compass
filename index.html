@@ -19,8 +19,10 @@
     <div class="side-foot">
       <button class="btn ghost full" data-view="pricing">💳 가격표</button>
       <button class="btn ghost full" data-view="diagnosis">🔎 매장 진단</button>
+      <button class="btn ghost full" data-view="cart">🛒 장바구니 <span id="cartCount"></span></button>
+      <button class="btn ghost full" data-view="mypage">👤 마이페이지</button>
       <button class="btn outline full" id="loginBtn">로그인</button>
-      <p class="tiny">벤치마킹 학습용 데모입니다.<br>실제 서비스·결제와 무관합니다.</p>
+      <p class="tiny">벤치마킹 학습용 데모입니다.<br>결제는 테스트 모드로 동작합니다.</p>
     </div>
   </aside>
   <div class="scrim" id="scrim"></div>
@@ -67,6 +69,26 @@
       <div class="price-list" id="pricingList"></div>
     </section>
 
+    <!-- 장바구니 -->
+    <section class="view" id="view-cart">
+      <h2>장바구니</h2>
+      <p class="view-sub">공개가·무료 상품만 주문할 수 있어요. 견적형은 상담 후 확정됩니다.</p>
+      <div id="cartList"></div>
+      <div id="cartSummary"></div>
+    </section>
+
+    <!-- 주문서·결제 -->
+    <section class="view" id="view-checkout">
+      <h2>주문서</h2>
+      <div id="checkoutBody"></div>
+    </section>
+
+    <!-- 마이페이지 -->
+    <section class="view" id="view-mypage">
+      <h2>마이페이지</h2>
+      <div id="mypageBody"></div>
+    </section>
+
     <!-- 매장 진단 -->
     <section class="view" id="view-diagnosis">
       <h2>매장 진단</h2>
@@ -110,6 +132,28 @@
       <p class="tiny">제출 내용은 이 브라우저에만 저장되고 외부로 전송되지 않습니다.</p>
       <button class="btn primary full" type="submit">신청 저장하기</button>
       <p class="form-ok" id="castingOk" hidden></p>
+    </form>
+  </div>
+</div>
+
+<div class="modal-wrap" id="authWrap" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <div class="panel-head"><strong id="authTitle">로그인</strong><button class="icon-btn" id="closeAuth" aria-label="닫기">✕</button></div>
+    <div class="auth-tabs">
+      <button id="authTabLogin" class="active">로그인</button>
+      <button id="authTabSignup">회원가입</button>
+    </div>
+    <form id="authForm">
+      <label>이메일<input name="email" type="email" autocomplete="email" required></label>
+      <label>비밀번호<input name="password" type="password" autocomplete="current-password" required minlength="8"></label>
+      <div id="signupFields" hidden>
+        <label>이름<input name="name" type="text" autocomplete="name"></label>
+        <label>사업명<input name="bizName" type="text" placeholder="매장명 또는 브랜드명"></label>
+        <label>사업 유형<select name="bizType"><option value="offline">오프라인 매장</option><option value="online">온라인 셀러</option><option value="startup">스타트업·기업</option></select></label>
+        <p class="tiny">가입하면 포인트 1,000P를 드려요.</p>
+      </div>
+      <p class="form-err" id="authError" hidden></p>
+      <button class="btn primary full" type="submit" id="authSubmit">로그인</button>
     </form>
   </div>
 </div>

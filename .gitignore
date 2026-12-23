@@ -4,3 +4,6 @@ data/diagnoses.json
 data/conversations.json
 .env
 .DS_Store
+data/users.json
+data/orders.json
+data/points.json

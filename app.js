@@ -78,10 +78,13 @@ const won = (n)=> n==null ? "" : n.toLocaleString("ko-KR")+"원";
 const esc = (s)=> String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 async function api(path, options){
-  const res = await fetch(path, options);
-  if(!res.ok) throw new Error("API "+res.status);
-  return res.json();
+  const res = await fetch(path, { credentials:"same-origin", ...(options||{}) });
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok) throw Object.assign(new Error(data.error||("API "+res.status)), { status:res.status, data });
+  return data;
 }
+const postJson = (path, body) => api(path, { method:"POST",
+  headers:{"Content-Type":"application/json"}, body:JSON.stringify(body||{}) });
 
 /* ---------- 뷰 전환 ---------- */
 function showView(name){
@@ -89,6 +92,8 @@ function showView(name){
   document.querySelectorAll("#sideNav button").forEach(b=>b.classList.toggle("active", b.dataset.view===name));
   $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("show");
   window.scrollTo({top:0});
+  if(name==="cart") renderCart();
+  if(name==="mypage") renderMypage();
 }
 document.addEventListener("click",e=>{
   const b=e.target.closest("[data-view]"); if(b) showView(b.dataset.view);
@@ -96,7 +101,7 @@ document.addEventListener("click",e=>{
 $("#openSide").onclick=()=>{$("#sidebar").classList.add("open");$("#scrim").classList.add("show");};
 $("#closeSide").onclick=()=>showView(document.querySelector(".view.active").id.replace("view-",""));
 $("#scrim").onclick=()=>{$("#sidebar").classList.remove("open");$("#scrim").classList.remove("show");};
-$("#loginBtn").onclick=()=>alert("데모입니다. 실제 로그인은 연결되어 있지 않아요.");
+$("#loginBtn").onclick=()=>{ if(currentUser) showView("mypage"); else openAuth("login"); };
 
 /* ---------- 사업 유형 ---------- */
 function renderBiz(){
@@ -275,9 +280,11 @@ async function loadCatalog(){
   $("#catalogGrid").innerHTML=list.map(s=>`<article class="card"><div class="ic">${s.icon}</div>
     <div class="badges"><span class="badge">${esc(s.category)}</span>${(s.badges||[]).map(b=>`<span class="badge ${b==="NEW"?"new":b==="무료"?"free":"beta"}">${esc(b)}</span>`).join("")}</div>
     <h3>${esc(s.title)}</h3><p>${esc(s.desc)}</p>
-    <button class="btn" data-consult="${esc(s.title)}">상담 시작</button></article>`).join("");
+    <div class="card-actions"><button class="btn" data-consult="${esc(s.title)}">상담 시작</button>
+    ${orderButtonHtml(s)}</div></article>`).join("");
   $("#catalogEmpty").hidden=list.length>0;
   document.querySelectorAll("[data-consult]").forEach(b=>b.onclick=()=>sendChat(b.dataset.consult+" 상담하고 싶어"));
+  bindOrderButtons();
 }
 $("#catalogSearch").addEventListener("input",loadCatalog);
 
@@ -293,8 +300,12 @@ async function loadPricing(){
   $("#pricingList").innerHTML=list.map(p=>`<div class="price-row"><div><h3>${esc(p.title)}</h3><span class="cat">${esc(p.category)}</span></div>
     <div class="price">${p.type==="quote"?`<strong>견적형</strong><small>상담 후 확정 · 부가세 포함</small>`
       :p.type==="free"?`<strong>무료</strong><small>부가세 포함</small>`
-      :`${p.listPrice?`<del>${won(p.listPrice)}</del>`:""}<strong>${won(p.price)}</strong><small>부가세 포함</small>`}</div></div>`).join("")
+      :`${p.listPrice?`<del>${won(p.listPrice)}</del>`:""}<strong>${won(p.price)}</strong><small>부가세 포함</small>`}
+      ${p.type==="quote"?`<button class="btn" data-quote-consult="${esc(p.title)}">상담 신청</button>`
+        :`<button class="btn primary" data-add-cart="${p.id}">주문하기</button>`}</div></div>`).join("")
     ||`<p class="empty">해당 카테고리 가격이 없어요.</p>`;
+  bindOrderButtons();
+  document.querySelectorAll("[data-quote-consult]").forEach(b=>b.onclick=()=>sendChat(b.dataset.quoteConsult+" 상담 신청"));
 }
 
 /* ---------- 매장 진단 ---------- */
@@ -357,6 +368,293 @@ $("#castingForm").onsubmit=async e=>{
   ok.textContent=`신청이 ${saved}에 저장됐어요. (데모: 실제 상담으로 이어지지 않습니다)`;
 };
 
+/* ---------- 회원 · 장바구니 · 주문 · 결제 ---------- */
+let currentUser=null, pointBalance=0, paymentConfig={mode:"test",clientKey:null};
+let cart=[]; try{ cart=JSON.parse(localStorage.getItem("mn-cart")||"[]"); }catch(e){ cart=[]; }
+let pendingOrder=null; // 결제 대기 주문 (주문서 화면 상태)
+
+function saveCart(){ localStorage.setItem("mn-cart",JSON.stringify(cart)); renderCartCount(); }
+function renderCartCount(){
+  const n=cart.reduce((s,i)=>s+i.qty,0);
+  $("#cartCount").textContent=n?`(${n})`:"";
+}
+function priceForTitle(title){
+  const norm=x=>String(x).replace(/\s|\(.*?\)/g,"");
+  return prices.find(p=>p.title===title)||
+         prices.find(p=>norm(p.title).startsWith(norm(title)))||
+         prices.find(p=>norm(title).startsWith(norm(p.title)))||null;
+}
+function orderButtonHtml(service){
+  const p=priceForTitle(service.title);
+  if(!p||p.type==="quote") return "";
+  return `<button class="btn primary" data-add-cart="${p.id}">주문하기</button>`;
+}
+function bindOrderButtons(){
+  document.querySelectorAll("[data-add-cart]").forEach(b=>b.onclick=()=>addToCart(Number(b.dataset.addCart)));
+}
+function addToCart(priceId){
+  const found=cart.find(i=>i.priceId===priceId);
+  if(found) found.qty=Math.min(99,found.qty+1); else cart.push({priceId,qty:1});
+  saveCart(); showView("cart");
+}
+function cartItems(){
+  return cart.map(i=>{ const p=prices.find(x=>x.id===i.priceId); if(!p) return null;
+    const unit=p.type==="free"?0:p.price;
+    return {...i,title:p.title,category:p.category,unitPrice:unit,amount:unit*i.qty}; })
+    .filter(Boolean);
+}
+function renderCart(){
+  const items=cartItems();
+  if(!items.length){
+    $("#cartList").innerHTML=`<p class="empty">장바구니가 비어 있어요. 가격표에서 상품을 담아보세요.</p>`;
+    $("#cartSummary").innerHTML=`<button class="btn primary" data-view="pricing">가격표 보기</button>`;
+    return;
+  }
+  $("#cartList").innerHTML=items.map(i=>`<div class="price-row"><div><h3>${esc(i.title)}</h3>
+    <span class="cat">${esc(i.category)} · ${won(i.unitPrice)}</span></div>
+    <div class="qty-box"><button class="btn" data-qty="${i.priceId}:-1">−</button>
+    <strong>${i.qty}</strong><button class="btn" data-qty="${i.priceId}:1">＋</button>
+    <strong>${won(i.amount)}</strong>
+    <button class="btn" data-remove="${i.priceId}">삭제</button></div></div>`).join("");
+  const total=items.reduce((s,i)=>s+i.amount,0);
+  $("#cartSummary").innerHTML=`<div class="quote-total"><span>합계 (부가세 포함)</span><strong>${won(total)}</strong></div>
+    <button class="btn primary full" id="goCheckout">주문서 작성하기</button>`;
+  document.querySelectorAll("[data-qty]").forEach(b=>b.onclick=()=>{
+    const [id,d]=b.dataset.qty.split(":").map(Number);
+    const it=cart.find(x=>x.priceId===id); if(it) it.qty=Math.max(1,Math.min(99,it.qty+d));
+    saveCart(); renderCart(); });
+  document.querySelectorAll("[data-remove]").forEach(b=>b.onclick=()=>{
+    cart=cart.filter(x=>x.priceId!==Number(b.dataset.remove)); saveCart(); renderCart(); });
+  $("#goCheckout").onclick=()=>{ if(!currentUser){ openAuth("login"); return; } renderCheckout(); showView("checkout"); };
+}
+
+/* 인증 모달 */
+let authMode="login";
+function openAuth(mode){
+  authMode=mode;
+  $("#authTitle").textContent=mode==="login"?"로그인":"회원가입";
+  $("#authSubmit").textContent=mode==="login"?"로그인":"가입하고 시작하기";
+  $("#signupFields").hidden=mode==="login";
+  $("#authTabLogin").classList.toggle("active",mode==="login");
+  $("#authTabSignup").classList.toggle("active",mode==="signup");
+  $("#authError").hidden=true; $("#authWrap").hidden=false;
+}
+$("#closeAuth").onclick=()=>$("#authWrap").hidden=true;
+$("#authWrap").addEventListener("click",e=>{if(e.target.id==="authWrap")$("#authWrap").hidden=true;});
+$("#authTabLogin").onclick=()=>openAuth("login");
+$("#authTabSignup").onclick=()=>openAuth("signup");
+$("#authForm").onsubmit=async e=>{
+  e.preventDefault();
+  const fd=new FormData(e.target);
+  const body={email:fd.get("email"),password:fd.get("password")};
+  if(authMode==="signup"){ body.name=fd.get("name"); body.bizName=fd.get("bizName"); body.bizType=fd.get("bizType"); }
+  try{
+    const data=await postJson(authMode==="login"?"/api/auth/login":"/api/auth/signup",body);
+    currentUser=data.user; pointBalance=data.pointBalance||0;
+    $("#authWrap").hidden=true; renderAuthState();
+    if(cart.length) renderCheckout(), showView("checkout"); else showView("mypage");
+  }catch(err){
+    const el=$("#authError"); el.hidden=false;
+    el.textContent=err.message==="API 404"||err instanceof TypeError
+      ? "서버 연결이 필요해요. node server.js로 실행한 주소에서 이용해 주세요." : err.message;
+  }
+};
+function renderAuthState(){
+  $("#loginBtn").textContent=currentUser?`👤 ${currentUser.name||currentUser.email}`:"로그인";
+}
+async function refreshMe(){
+  try{ const d=await api("/api/auth/me"); currentUser=d.user; pointBalance=d.pointBalance; }
+  catch(e){ currentUser=null; pointBalance=0; }
+  renderAuthState();
+}
+
+/* 주문서 + 결제 */
+function renderCheckout(){
+  const items=cartItems();
+  const subtotal=items.reduce((s,i)=>s+i.amount,0);
+  $("#checkoutBody").innerHTML=`
+    ${items.map(i=>`<div class="quote-row"><span>${esc(i.title)} × ${i.qty}</span><strong>${won(i.amount)}</strong></div>`).join("")}
+    <form id="orderForm">
+      <label>연락처<input name="contact" required placeholder="휴대폰 또는 이메일" value="${esc(currentUser?currentUser.email:"")}"></label>
+      <label>요청사항<textarea name="request" rows="3" placeholder="진행에 필요한 내용을 적어주세요"></textarea></label>
+      <label>포인트 사용 (보유 ${pointBalance.toLocaleString("ko-KR")}P)
+        <input name="pointsUsed" type="number" min="0" max="${Math.min(pointBalance,subtotal)}" value="0"></label>
+      <div class="quote-total"><span>주문 합계</span><strong id="checkoutTotal">${won(subtotal)}</strong></div>
+      <p class="tiny">취소 규칙: 진행중 이전까지 마이페이지에서 취소할 수 있어요. 결제완료 후 취소하면 포인트는 반환·회수되고, 카드 환불은 관리자 확인 후 처리됩니다.</p>
+      <p class="form-err" id="orderError" hidden></p>
+      <button class="btn primary full" type="submit">주문하기</button>
+    </form>
+    <div id="paymentBox"></div>`;
+  const form=$("#orderForm");
+  form.pointsUsed.oninput=()=>{
+    const use=Math.max(0,Math.min(Number(form.pointsUsed.value)||0,pointBalance,subtotal));
+    $("#checkoutTotal").textContent=won(subtotal-use);
+  };
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(form);
+    try{
+      const data=await postJson("/api/orders",{
+        items:cart.map(i=>({priceId:i.priceId,qty:i.qty})),
+        contact:fd.get("contact"), request:fd.get("request"),
+        pointsUsed:Number(fd.get("pointsUsed"))||0 });
+      pendingOrder=data.order; paymentConfig=data.payment||paymentConfig;
+      cart=[]; saveCart();
+      renderPaymentBox();
+    }catch(err){ const el=$("#orderError"); el.hidden=false; el.textContent=err.message; }
+  };
+}
+function renderPaymentBox(){
+  const o=pendingOrder; if(!o) return;
+  const box=$("#paymentBox");
+  if(o.status==="결제완료"){
+    box.innerHTML=`<div class="comment">✅ 주문 ${esc(o.id)} 결제까지 완료됐어요. 마이페이지에서 진행 상태를 확인할 수 있어요.</div>
+      <button class="btn primary full" data-view="mypage">마이페이지로 가기</button>`;
+    return;
+  }
+  const test=paymentConfig.mode!=="toss";
+  box.innerHTML=`<div class="report"><h3>결제</h3>
+    <div class="quote-row"><span>주문번호</span><strong>${esc(o.id)}</strong></div>
+    <div class="quote-row"><span>결제 금액</span><strong>${won(o.totalAmount)}</strong></div>
+    ${test?`<p class="sample-note">🧪 테스트 결제 모드입니다. 실제 돈이 빠져나가지 않고 모의 승인으로 처리돼요.</p>`:""}
+    <p class="form-err" id="payError" hidden></p>
+    <button class="btn primary full" id="payBtn">${test?"테스트 결제하기":"카드로 결제하기"}</button></div>`;
+  $("#payBtn").onclick=()=>payOrder(o);
+}
+async function payOrder(order){
+  const errEl=$("#payError");
+  try{
+    if(paymentConfig.mode==="toss"&&paymentConfig.clientKey){
+      await loadTossSdk();
+      const toss=TossPayments(paymentConfig.clientKey);
+      const payment=toss.payment({customerKey:currentUser.id});
+      await payment.requestPayment({method:"CARD",amount:{currency:"KRW",value:order.totalAmount},
+        orderId:order.id,orderName:order.items.map(i=>i.title).join(", ").slice(0,100),
+        successUrl:location.origin+"/?payment=success",failUrl:location.origin+"/?payment=fail"});
+      return; // 리다이렉트 후 handlePaymentReturn에서 승인
+    }
+    const data=await postJson("/api/payments/confirm",
+      {orderId:order.id,amount:order.totalAmount,paymentKey:"test_"+Date.now()});
+    pendingOrder=data.order; pointBalance=data.pointBalance;
+    renderPaymentBox();
+  }catch(err){
+    if(errEl){ errEl.hidden=false; errEl.textContent=err.message; }
+    postJson("/api/payments/fail",{orderId:order.id,code:"CLIENT_ERROR",message:err.message}).catch(()=>{});
+  }
+}
+function loadTossSdk(){
+  return new Promise((resolve,reject)=>{
+    if(window.TossPayments) return resolve();
+    const sc=document.createElement("script");
+    sc.src="https://js.tosspayments.com/v2/standard";
+    sc.onload=resolve; sc.onerror=reject; document.head.appendChild(sc);
+  });
+}
+/* 토스 결제 후 돌아온 경우 승인 처리 */
+async function handlePaymentReturn(){
+  const q=new URLSearchParams(location.search);
+  if(!q.get("payment")) return;
+  history.replaceState(null,"",location.pathname);
+  await refreshMe();
+  if(q.get("payment")==="success"&&q.get("paymentKey")){
+    try{
+      const data=await postJson("/api/payments/confirm",{orderId:q.get("orderId"),
+        paymentKey:q.get("paymentKey"),amount:Number(q.get("amount"))});
+      pendingOrder=data.order; pointBalance=data.pointBalance;
+      showView("checkout"); $("#checkoutBody").innerHTML=""; renderPaymentBox();
+    }catch(err){ alert("결제 승인 실패: "+err.message); showView("mypage"); }
+  }else{
+    await postJson("/api/payments/fail",{orderId:q.get("orderId"),
+      code:q.get("code")||"",message:q.get("message")||"결제 취소"}).catch(()=>{});
+    alert("결제가 완료되지 않았어요. 마이페이지에서 다시 결제할 수 있어요.");
+    showView("mypage");
+  }
+}
+
+/* 마이페이지 */
+async function renderMypage(){
+  const body=$("#mypageBody");
+  if(!currentUser){
+    body.innerHTML=`<p class="empty">로그인하면 주문 내역과 포인트를 볼 수 있어요.</p>
+      <button class="btn primary" id="mypageLogin">로그인 / 회원가입</button>`;
+    $("#mypageLogin").onclick=()=>openAuth("login");
+    return;
+  }
+  body.innerHTML=`<p>불러오는 중…</p>`;
+  try{
+    const [ordersData,pointsData]=await Promise.all([api("/api/orders"),api("/api/points")]);
+    pointBalance=pointsData.balance; renderAuthState();
+    const u=currentUser;
+    body.innerHTML=`
+      <div class="report"><h3>${esc(u.name||"회원")}님</h3>
+        <p>${esc(u.email)} · 포인트 <strong>${pointBalance.toLocaleString("ko-KR")}P</strong></p>
+        <form id="profileForm">
+          <label>이름<input name="name" value="${esc(u.name||"")}"></label>
+          <label>사업명<input name="bizName" value="${esc(u.bizName||"")}"></label>
+          <label>사업 유형<select name="bizType">
+            ${Object.entries(BIZ).map(([k,v])=>`<option value="${k}" ${u.bizType===k?"selected":""}>${v.label}</option>`).join("")}
+          </select></label>
+          <button class="btn" type="submit">내 정보 저장</button>
+          <span class="form-ok" id="profileOk" hidden>저장됐어요.</span>
+        </form>
+        <form id="passwordForm">
+          <label>현재 비밀번호<input name="currentPassword" type="password" required></label>
+          <label>새 비밀번호<input name="newPassword" type="password" required minlength="8"></label>
+          <button class="btn" type="submit">비밀번호 변경</button>
+          <span class="form-ok" id="passwordOk" hidden>변경됐어요.</span>
+          <p class="form-err" id="passwordErr" hidden></p>
+        </form>
+        <button class="btn outline" id="logoutBtn">로그아웃</button>
+      </div>
+      <h3>주문 내역</h3>
+      ${ordersData.orders.length?ordersData.orders.map(o=>`<div class="report order-card">
+        <div class="quote-row"><span><strong>${esc(o.id)}</strong> · ${new Date(o.createdAt).toLocaleString("ko-KR")}</span>
+        <span class="badge">${esc(o.status)}</span></div>
+        ${o.items.map(i=>`<div class="quote-row"><span>${esc(i.title)} × ${i.qty}</span><strong>${won(i.amount)}</strong></div>`).join("")}
+        <div class="quote-row"><span>포인트 사용 / 적립</span><strong>-${(o.pointsUsed||0).toLocaleString("ko-KR")}P / +${(o.pointsEarned||0).toLocaleString("ko-KR")}P</strong></div>
+        <div class="quote-total"><span>결제 금액</span><strong>${won(o.totalAmount)}</strong></div>
+        ${o.refundPending?`<p class="sample-note">환불 처리 대기 중입니다. 관리자 확인 후 처리돼요.</p>`:""}
+        <div class="card-actions">
+          ${o.status==="결제대기"?`<button class="btn primary" data-pay-order="${esc(o.id)}">결제하기</button>`:""}
+          ${["주문접수","결제대기","결제완료"].includes(o.status)?`<button class="btn" data-cancel-order="${esc(o.id)}">주문 취소</button>`:""}
+        </div></div>`).join(""):`<p class="empty">아직 주문이 없어요.</p>`}
+      <h3>포인트 내역</h3>
+      ${pointsData.history.length?pointsData.history.slice(0,20).map(x=>
+        `<div class="quote-row"><span>${esc(x.reason)} · ${new Date(x.at).toLocaleString("ko-KR")}</span>
+         <strong>${x.amount>0?"+":""}${x.amount.toLocaleString("ko-KR")}P</strong></div>`).join("")
+        :`<p class="empty">포인트 내역이 없어요.</p>`}`;
+    $("#profileForm").onsubmit=async e=>{
+      e.preventDefault(); const fd=new FormData(e.target);
+      const d=await api("/api/auth/me",{method:"PATCH",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({name:fd.get("name"),bizName:fd.get("bizName"),bizType:fd.get("bizType")})});
+      currentUser=d.user; renderAuthState(); $("#profileOk").hidden=false;
+    };
+    $("#passwordForm").onsubmit=async e=>{
+      e.preventDefault(); const fd=new FormData(e.target);
+      try{ await postJson("/api/auth/change-password",
+        {currentPassword:fd.get("currentPassword"),newPassword:fd.get("newPassword")});
+        $("#passwordOk").hidden=false; $("#passwordErr").hidden=true; e.target.reset();
+      }catch(err){ const el=$("#passwordErr"); el.hidden=false; el.textContent=err.message; }
+    };
+    $("#logoutBtn").onclick=async()=>{
+      await postJson("/api/auth/logout",{}).catch(()=>{});
+      currentUser=null; pointBalance=0; renderAuthState(); renderMypage();
+    };
+    document.querySelectorAll("[data-cancel-order]").forEach(b=>b.onclick=async()=>{
+      if(!confirm("주문을 취소할까요?")) return;
+      try{ await postJson("/api/orders/"+b.dataset.cancelOrder+"/cancel",{}); renderMypage(); }
+      catch(err){ alert(err.message); }
+    });
+    document.querySelectorAll("[data-pay-order]").forEach(b=>b.onclick=async()=>{
+      const o=ordersData.orders.find(x=>x.id===b.dataset.payOrder);
+      pendingOrder=o; showView("checkout"); $("#checkoutBody").innerHTML=`<div id="paymentBox"></div>`;
+      renderPaymentBox();
+    });
+  }catch(err){
+    body.innerHTML=`<p class="empty">불러오지 못했어요: ${esc(err.message)}</p>`;
+  }
+}
+
 /* ---------- 초기화 ---------- */
 (async function init(){
   renderBiz(); setPlaceholder(); renderMessages(); restoreChat();
@@ -365,4 +663,7 @@ $("#castingForm").onsubmit=async e=>{
   try{ media=(await api("/api/media")).media; }catch(e){}
   renderCatalogFilters(); renderPricingFilters(); renderCastingFilters();
   loadCatalog(); loadPricing(); loadCasting();
+  renderCartCount(); refreshMe();
+  try{ paymentConfig=await api("/api/payments/config"); }catch(e){}
+  handlePaymentReturn();
 })();

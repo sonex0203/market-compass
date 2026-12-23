@@ -24,6 +24,8 @@
       <button data-tab="dashboard" class="active">대시보드</button>
       <button data-tab="leads">상담 신청</button>
       <button data-tab="conversations">대화 기록</button>
+      <button data-tab="users">회원</button>
+      <button data-tab="orders">주문</button>
       <button data-tab="services">서비스</button>
       <button data-tab="prices">가격표</button>
       <button data-tab="media">매체</button>
@@ -59,6 +61,22 @@
         <div id="conversationList"></div>
         <div class="panel"><h2>대화 상세</h2><div id="conversationDetail"><p class="muted">왼쪽에서 대화를 선택하세요.</p></div></div>
       </div>
+    </section>
+
+    <section id="tab-users" hidden>
+      <div class="toolbar"><h2>회원</h2></div>
+      <div id="userTable"></div>
+    </section>
+
+    <section id="tab-orders" hidden>
+      <div class="toolbar"><h2>주문</h2>
+        <select id="orderStatusFilter">
+          <option value="">전체 상태</option>
+          <option>주문접수</option><option>결제대기</option><option>결제완료</option>
+          <option>진행중</option><option>완료</option><option>취소</option>
+        </select>
+      </div>
+      <div id="orderTable"></div>
     </section>
 
     <section id="tab-services" hidden>
