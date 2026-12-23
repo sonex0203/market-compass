@@ -9,6 +9,7 @@ AI 마케팅 에이전트 웹앱입니다. 기존 서비스의 **구조와 기�
 - 매장 진단: 입력 기반 결정적 점수 산출 (같은 매장은 항상 같은 점수), 샘플 데이터임을 화면에 명시
 - 방송·PPL 섭외: 매체 필터, 단가 범위, 추천 신청 → 서버에 리드 저장
 - 플로팅 상담 패널 (메인 대화와 맥락 공유), 반응형
+- 관리자 페이지(`/admin`): 대시보드 통계, 상담 신청 상태 관리, 서비스·가격표·매체 CRUD
 
 ## 실행 방법
 
@@ -29,6 +30,21 @@ GEMINI_API_KEY=발급받은키 node server.js
 
 서버 없이 `index.html`을 파일로 열어도 내장 폴백 데이터로 화면이 동작합니다(기본 경로는 API).
 
+## 관리자 페이지
+
+`http://localhost:3000/admin`에서 관리자 비밀번호로 로그인합니다.
+
+```bash
+ADMIN_PASSWORD=강한비밀번호 node server.js
+```
+
+- `ADMIN_PASSWORD`를 설정하지 않으면 개발용 기본 비밀번호(`admin1234`)가 쓰이고 서버 로그에 경고가 출력됩니다. **배포 전 반드시 설정하세요.**
+- 로그인하면 서명된 세션 쿠키(HttpOnly, 8시간)가 발급되고, 로그아웃하면 즉시 무효화됩니다.
+- 대시보드: 상담 신청 수(상태별), 진단 실행 수·평균 점수, 최근 신청/진단
+- 상담 신청: 목록 조회, 상태 변경(신규/상담중/완료/보류), 삭제
+- 서비스·가격표·매체: 추가/수정/삭제가 `data/*.json`에 저장되어 공개 API와 사이트에 바로 반영됩니다.
+- 매장 진단 실행은 `data/diagnoses.json`에 기록됩니다. 리드와 함께 `.gitignore`에 포함되어 있습니다.
+
 ## API 목록
 
 | 메서드 | 경로 | 설명 |
@@ -37,12 +53,26 @@ GEMINI_API_KEY=발급받은키 node server.js
 | GET | `/api/services?q=&biz=&category=` | 서비스 카탈로그 검색/필터 (`biz`: offline·online·startup) |
 | GET | `/api/prices?category=` | 가격표 조회 |
 | GET | `/api/media?type=` | 방송·PPL 매체 조회 (`type`: 방송·라디오·연예인·인플루언서) |
-| POST | `/api/diagnosis` | 매장 진단 `{name, type}` → 점수 리포트 |
+| POST | `/api/diagnosis` (`/api/diagnose` 별칭) | 매장 진단 `{name, type}` → 점수 리포트, 실행 기록 저장 |
 | POST | `/api/leads` | 상담/섭외 신청 접수 → `data/leads.json`에 저장 |
 | POST | `/api/chat` | 에이전트 채팅 `{message, biz, slots, messages}` → `{reply, stage, slots, engine}` |
 
-데이터 파일: `data/services.json`, `data/prices.json`, `data/media.json` (수정하면 서버 재시작 시 반영).
-리드 파일 `data/leads.json`은 개인정보가 담기므로 `.gitignore`에 포함되어 있습니다.
+### 관리자 API (로그인 쿠키 필요, 없으면 401)
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| POST | `/api/admin/login` | `{password}` → 세션 쿠키 발급 |
+| POST | `/api/admin/logout` | 세션 쿠키 삭제 |
+| GET | `/api/admin/stats` | 대시보드 통계 |
+| GET | `/api/admin/leads?status=` | 상담 신청 목록 (최신순) |
+| PATCH | `/api/admin/leads` | `{id, status}` 상태 변경 |
+| DELETE | `/api/admin/leads` | `{id}` 삭제 |
+| GET/POST/PUT/DELETE | `/api/admin/services` | 서비스 카탈로그 CRUD (`data/services.json` 저장) |
+| GET/POST/PUT/DELETE | `/api/admin/prices` | 가격표 CRUD (`data/prices.json` 저장) |
+| GET/POST/PUT/DELETE | `/api/admin/media` | 매체 CRUD (`data/media.json` 저장) |
+
+데이터 파일: `data/services.json`, `data/prices.json`, `data/media.json` (관리자 페이지에서 수정하면 즉시 반영).
+리드 파일 `data/leads.json`과 진단 기록 `data/diagnoses.json`은 개인정보가 담길 수 있어 `.gitignore`에 포함되어 있습니다.
 
 ## 환경변수
 
@@ -51,6 +81,8 @@ GEMINI_API_KEY=발급받은키 node server.js
 | `PORT` | `3000` | 서버 포트 |
 | `GEMINI_API_KEY` | (없음) | 있으면 채팅에 Gemini API 사용 |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | 사용할 Gemini 모델 |
+| `ADMIN_PASSWORD` | (없음 → 개발용 `admin1234` + 경고) | 관리자 페이지 비밀번호. 배포 전 필수 설정 |
+| `SESSION_SECRET` | (서버 시작마다 무작위) | 세션 쿠키 서명 키. 고정하면 재시작 후에도 로그인 유지 |
 
 ## 배포
 

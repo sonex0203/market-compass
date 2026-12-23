@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>마켓나침반 관리자</title>
+<link rel="stylesheet" href="/admin.css">
+</head>
+<body>
+<div id="loginView" class="login-wrap" hidden>
+  <form id="loginForm" class="login-card">
+    <h1>🧭 마켓나침반 관리자</h1>
+    <p>관리자 비밀번호를 입력하세요.</p>
+    <input type="password" id="loginPassword" placeholder="비밀번호" autocomplete="current-password" required>
+    <button type="submit">로그인</button>
+    <p id="loginError" class="error" hidden></p>
+  </form>
+</div>
+
+<div id="adminView" hidden>
+  <header class="topbar">
+    <strong>🧭 마켓나침반 관리자</strong>
+    <nav id="tabs">
+      <button data-tab="dashboard" class="active">대시보드</button>
+      <button data-tab="leads">상담 신청</button>
+      <button data-tab="services">서비스</button>
+      <button data-tab="prices">가격표</button>
+      <button data-tab="media">매체</button>
+    </nav>
+    <span class="spacer"></span>
+    <a href="/" target="_blank" rel="noopener">사이트 보기</a>
+    <button id="logoutBtn">로그아웃</button>
+  </header>
+
+  <main>
+    <section id="tab-dashboard">
+      <div id="statCards" class="cards"></div>
+      <div class="grid2">
+        <div class="panel"><h2>최근 상담 신청</h2><div id="recentLeads"></div></div>
+        <div class="panel"><h2>최근 진단 실행</h2><div id="recentDiagnoses"></div></div>
+      </div>
+    </section>
+
+    <section id="tab-leads" hidden>
+      <div class="toolbar">
+        <h2>상담 신청 (리드)</h2>
+        <select id="leadStatusFilter">
+          <option value="">전체 상태</option>
+          <option>신규</option><option>상담중</option><option>완료</option><option>보류</option>
+        </select>
+      </div>
+      <div id="leadTable"></div>
+    </section>
+
+    <section id="tab-services" hidden>
+      <div class="toolbar"><h2>서비스 카탈로그</h2><button class="primary" data-add="services">+ 서비스 추가</button></div>
+      <div id="serviceTable"></div>
+    </section>
+
+    <section id="tab-prices" hidden>
+      <div class="toolbar"><h2>가격표</h2><button class="primary" data-add="prices">+ 가격 추가</button></div>
+      <div id="priceTable"></div>
+    </section>
+
+    <section id="tab-media" hidden>
+      <div class="toolbar"><h2>방송·PPL 매체</h2><button class="primary" data-add="media">+ 매체 추가</button></div>
+      <div id="mediaTable"></div>
+    </section>
+  </main>
+</div>
+
+<div id="modalWrap" class="modal-wrap" hidden>
+  <form id="editForm" class="modal">
+    <h2 id="modalTitle"></h2>
+    <div id="modalFields"></div>
+    <p id="modalError" class="error" hidden></p>
+    <div class="modal-actions">
+      <button type="button" id="modalCancel">취소</button>
+      <button type="submit" class="primary">저장</button>
+    </div>
+  </form>
+</div>
+
+<script src="/admin.js"></script>
+</body>
+</html>
