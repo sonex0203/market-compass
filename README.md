@@ -3,13 +3,20 @@
 AI 마케팅 에이전트 웹앱입니다. 기존 서비스의 **구조와 기능만 벤치마킹**해 브랜드·문구·데이터는 모두 새로 만든 오리지널 구현입니다.
 
 - 사업 유형(오프라인 매장 / 온라인 셀러 / 스타트업·기업) 전환 시 헤드라인·예시 질문·메뉴 교체 (localStorage 유지)
-- AI 에이전트 채팅: 슬롯 채우기(사업명 → 목표 → 예산), Gemini API 연결 시 실제 AI 응답, 없으면 규칙 기반 폴백
+- AI 에이전트 채팅 고도화:
+  - 세션 단위 대화 맥락 유지(서버 메모리 + `data/conversations.json` 기록), 새로고침 시 최근 대화 복원, "새 대화"로 초기화
+  - 서비스 추천 엔진: 사업 유형·목표·예산·키워드로 카탈로그를 점수화해 추천 카드(가격·이유·상담 신청 버튼) 제시
+  - 채팅 안 매장 진단: 매장명을 받으면 진단 점수 카드를 표시하고 약점 영역 기반 추천을 이어서 제시
+  - 견적 안내: 예산을 말하면 예산 내 서비스 조합과 예상 비용 범위 계산
+  - 상담 신청 연동: 채팅에서 연락처(형식 검증)를 받아 리드로 접수
+  - 단계별 빠른 답변 버튼(퀵 리플라이)
+  - Gemini API 키가 있으면 대화 히스토리+카탈로그를 컨텍스트로 응답을 다듬고, 타임아웃·오류 시 규칙 엔진 폴백
 - 전체 서비스 카탈로그: 검색 + 사업 유형/카테고리 필터 (6개 카테고리, 24개 서비스)
 - 가격표: 공개가(정가 취소선+할인가, 부가세 포함) / 견적형 / 무료 구분
 - 매장 진단: 입력 기반 결정적 점수 산출 (같은 매장은 항상 같은 점수), 샘플 데이터임을 화면에 명시
 - 방송·PPL 섭외: 매체 필터, 단가 범위, 추천 신청 → 서버에 리드 저장
 - 플로팅 상담 패널 (메인 대화와 맥락 공유), 반응형
-- 관리자 페이지(`/admin`): 대시보드 통계, 상담 신청 상태 관리, 서비스·가격표·매체 CRUD
+- 관리자 페이지(`/admin`): 대시보드 통계, 상담 신청 상태 관리, 채팅 대화 기록 조회, 서비스·가격표·매체 CRUD
 
 ## 실행 방법
 
@@ -43,7 +50,8 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 - 대시보드: 상담 신청 수(상태별), 진단 실행 수·평균 점수, 최근 신청/진단
 - 상담 신청: 목록 조회, 상태 변경(신규/상담중/완료/보류), 삭제
 - 서비스·가격표·매체: 추가/수정/삭제가 `data/*.json`에 저장되어 공개 API와 사이트에 바로 반영됩니다.
-- 매장 진단 실행은 `data/diagnoses.json`에 기록됩니다. 리드와 함께 `.gitignore`에 포함되어 있습니다.
+- 매장 진단 실행은 `data/diagnoses.json`에, 채팅 대화는 `data/conversations.json`에 기록됩니다. 리드와 함께 `.gitignore`에 포함되어 있습니다.
+- 대화 기록 탭에서 세션별 대화 내용과 추천·진단·견적 카드를 확인할 수 있습니다.
 
 ## API 목록
 
@@ -55,7 +63,10 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 | GET | `/api/media?type=` | 방송·PPL 매체 조회 (`type`: 방송·라디오·연예인·인플루언서) |
 | POST | `/api/diagnosis` (`/api/diagnose` 별칭) | 매장 진단 `{name, type}` → 점수 리포트, 실행 기록 저장 |
 | POST | `/api/leads` | 상담/섭외 신청 접수 → `data/leads.json`에 저장 |
-| POST | `/api/chat` | 에이전트 채팅 `{message, biz, slots, messages}` → `{reply, stage, slots, engine}` |
+| POST | `/api/chat/session` | 새 대화 세션 생성 `{biz}` → `{sessionId, slots, messages}` |
+| GET | `/api/chat/history?sessionId=` | 세션 대화 히스토리 복원 |
+| POST | `/api/chat/reset` | 새 세션으로 초기화 `{biz}` |
+| POST | `/api/chat` | 에이전트 채팅 `{message, biz, sessionId}` → `{sessionId, reply, stage, slots, cards, quickReplies, engine}` (카드: 추천/진단/견적) |
 
 ### 관리자 API (로그인 쿠키 필요, 없으면 401)
 
@@ -63,7 +74,9 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 |---|---|---|
 | POST | `/api/admin/login` | `{password}` → 세션 쿠키 발급 |
 | POST | `/api/admin/logout` | 세션 쿠키 삭제 |
-| GET | `/api/admin/stats` | 대시보드 통계 |
+| GET | `/api/admin/stats` | 대시보드 통계 (대화 수 포함) |
+| GET | `/api/admin/conversations` | 채팅 대화 목록 (최신순 요약) |
+| GET | `/api/admin/conversations/:id` | 대화 상세 (메시지·카드 포함) |
 | GET | `/api/admin/leads?status=` | 상담 신청 목록 (최신순) |
 | PATCH | `/api/admin/leads` | `{id, status}` 상태 변경 |
 | DELETE | `/api/admin/leads` | `{id}` 삭제 |
@@ -72,7 +85,7 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 | GET/POST/PUT/DELETE | `/api/admin/media` | 매체 CRUD (`data/media.json` 저장) |
 
 데이터 파일: `data/services.json`, `data/prices.json`, `data/media.json` (관리자 페이지에서 수정하면 즉시 반영).
-리드 파일 `data/leads.json`과 진단 기록 `data/diagnoses.json`은 개인정보가 담길 수 있어 `.gitignore`에 포함되어 있습니다.
+리드 파일 `data/leads.json`, 진단 기록 `data/diagnoses.json`, 대화 기록 `data/conversations.json`은 개인정보가 담길 수 있어 `.gitignore`에 포함되어 있습니다.
 
 ## 환경변수
 

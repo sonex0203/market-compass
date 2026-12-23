@@ -113,54 +113,142 @@ function renderBiz(){
 }
 
 /* ---------- 채팅 ---------- */
-let messages=[]; // {role, text}
+let messages=[]; // {role, text, cards?, quickReplies?}
 let slots={stage:"start", name:"", goal:"", budget:""};
-const PLACEHOLDERS={start:"무엇을 도와드릴까요?",name:"사업명(매장명/브랜드명)을 입력하세요",goal:"목표를 입력하세요 (예: 신규 손님 늘리기)",budget:"월 예산을 입력하세요 (예: 50만 원)",done:"궁금한 점을 입력하세요"};
-function setPlaceholder(){ $("#chatInput").placeholder=PLACEHOLDERS[slots.stage]||PLACEHOLDERS.done; }
-function renderMessages(){
-  const html=messages.map(m=>`<div class="msg ${m.role}">${esc(m.text)}</div>`).join("");
-  $("#messages").innerHTML=html; $("#panelMessages").innerHTML=html;
-  $("#panelMessages").scrollTop=$("#panelMessages").scrollHeight;
-}
-function pushMsg(role,text){ messages.push({role,text}); renderMessages(); }
+let sessionId=localStorage.getItem("mn-session-id")||"";
+const PLACEHOLDERS={start:"무엇을 도와드릴까요?",name:"사업명(매장명/브랜드명)을 입력하세요",diag_name:"진단할 매장명을 입력하세요",goal:"목표를 입력하세요 (예: 신규 손님 늘리기)",budget:"월 예산을 입력하세요 (예: 50만 원)",recommend:"궁금한 점을 입력하세요",contact:"휴대폰 번호 또는 이메일을 입력하세요",done:"궁금한 점을 입력하세요"};
+function setPlaceholder(){ $("#chatInput").placeholder=PLACEHOLDERS[slots.stage]||PLACEHOLDERS.done; $("#panelInput").placeholder=PLACEHOLDERS[slots.stage]||PLACEHOLDERS.done; }
 
-/* 규칙 기반 폴백 응답 (서버가 없을 때만 사용). 서버 경유 시 /api/chat이 같은 로직+Gemini를 담당 */
+function cardHtml(card){
+  if(card.type==="recommendations"){
+    return `<div class="chat-card"><div class="chat-card-title">🧭 ${esc(card.title||"추천 서비스")}</div>`+
+      card.items.map(i=>`<div class="rec-item"><div class="rec-head"><span>${i.icon||"🧭"}</span>
+        <strong>${esc(i.title)}</strong><span class="badge">${esc(i.category)}</span></div>
+        <p>${esc(i.desc)}</p><p class="rec-reason">${esc(i.reason)}</p>
+        <div class="rec-foot"><strong>${esc(i.priceLabel)}</strong>
+        <button class="btn" data-chat-consult="${esc(i.title)}">상담 신청</button></div></div>`).join("")+`</div>`;
+  }
+  if(card.type==="diagnosis"){
+    return `<div class="chat-card"><div class="chat-card-title">🔎 ${esc(card.name)} 진단 리포트</div>
+      <div class="score-head"><div class="score-num">${card.total}</div>
+      <div><div class="grade">${card.grade}등급</div><div>종합 점수 (100점 만점)</div></div></div>`+
+      card.scores.map(s=>`<div class="bar-row"><span>${esc(s.area)}</span><div class="bar"><i style="width:${s.score}%"></i></div><strong>${s.score}</strong></div>`).join("")+
+      (card.weak.length?`<p>약점 영역: ${card.weak.map(w=>`<span class="weak">${esc(w)}</span>`).join("")}</p>`:"")+
+      `<div class="comment">${esc(card.comment)}</div>
+      <p class="sample-note">⚠️ 입력값으로 생성한 샘플 점수이며 실제 매장 데이터가 아닙니다.</p></div>`;
+  }
+  if(card.type==="quote"){
+    return `<div class="chat-card"><div class="chat-card-title">💰 예상 견적${card.budgetAmount!=null?` (예산 ${won(card.budgetAmount)})`:""}</div>`+
+      card.items.map(i=>`<div class="quote-row ${i.included?"":"excluded"}"><span>${esc(i.title)}</span>
+        <strong>${i.included?esc(i.priceLabel):esc(i.note||"제외")}</strong></div>`).join("")+
+      `<div class="quote-total"><span>예상 비용 범위</span><strong>${esc(card.rangeLabel)}</strong></div>`+
+      (card.remaining!=null?`<p class="rec-reason">예산 잔액 ${won(card.remaining)} — 광고 테스트 등에 쓸 수 있어요.</p>`:"")+`</div>`;
+  }
+  return "";
+}
+function renderMessages(){
+  const lastAgent=[...messages].map((m,i)=>m.role==="agent"?i:-1).filter(i=>i>=0).pop();
+  const html=messages.map((m,i)=>{
+    let h=`<div class="msg ${m.role}">${esc(m.text)}</div>`;
+    if(m.cards&&m.cards.length) h+=`<div class="chat-cards">${m.cards.map(cardHtml).join("")}</div>`;
+    if(i===lastAgent&&m.quickReplies&&m.quickReplies.length)
+      h+=`<div class="quick-row">${m.quickReplies.map(q=>`<button class="quick-chip" data-quick="${esc(q)}">${esc(q)}</button>`).join("")}</div>`;
+    return h;
+  }).join("");
+  $("#messages").innerHTML=html; $("#panelMessages").innerHTML=html;
+  document.querySelectorAll("[data-quick]").forEach(b=>b.onclick=()=>sendChat(b.dataset.quick));
+  document.querySelectorAll("[data-chat-consult]").forEach(b=>b.onclick=()=>sendChat(b.dataset.chatConsult+" 상담 신청"));
+  $("#panelMessages").scrollTop=$("#panelMessages").scrollHeight;
+  const main=$("#view-chat"); if(main.classList.contains("active")) window.scrollTo({top:document.body.scrollHeight});
+}
+function pushMsg(role,text,extra){ messages.push({role,text,...(extra||{})}); renderMessages(); }
+
+/* 서버 없이 열 때 쓰는 간이 폴백 (추천 카드 포함) */
+function localRecommend(text){
+  const scored=services.filter(s=>s.biz.includes(biz)).map(s=>{
+    let score=0; for(const w of text.split(/\s+/).filter(w=>w.length>=2))
+      if((s.title+s.desc+s.category).includes(w)) score+=10;
+    return {s,score};
+  }).sort((a,b)=>b.score-a.score).slice(0,3);
+  return {type:"recommendations",title:"맞춤 추천 서비스",items:scored.map(({s})=>{
+    const p=prices.find(x=>x.title===s.title);
+    return {icon:s.icon,title:s.title,desc:s.desc,category:s.category,
+      priceLabel:!p?"상담 후 견적":p.type==="free"?"무료":p.type==="quote"?"견적형 · 상담 후 확정":won(p.price)+" (부가세 포함)",
+      reason:"사업 유형에 맞는 서비스"};
+  })};
+}
 function localReply(text){
   const t=text.trim();
-  if(/진단/.test(t)) return {reply:"좋아요. 먼저 사업명(매장명 또는 브랜드명)을 알려주세요. 왼쪽 '매장 진단' 메뉴에서 샘플 리포트도 바로 볼 수 있어요.",stage:"name"};
-  if(/가격|비용|얼마/.test(t)) return {reply:"가격표 메뉴에서 공개가와 견적형을 나눠 볼 수 있어요. 대략의 월 예산을 알려주시면 맞는 조합을 골라드릴게요.",stage:"budget"};
-  if(/ppl|방송|섭외|인플루언서/i.test(t)) return {reply:"방송·PPL 섭외 메뉴에서 매체별 단가 범위를 확인할 수 있어요. 희망 매체와 예산을 알려주시면 추천 신청을 도와드릴게요.",stage:"budget"};
-  if(slots.stage==="name"){ slots.name=t; return {reply:`'${t}' 확인했어요. 이번 마케팅으로 이루고 싶은 목표는 무엇인가요? (예: 신규 손님 늘리기, 상품 순위 올리기)`,stage:"goal"}; }
-  if(slots.stage==="goal"){ slots.goal=t; return {reply:"목표 접수했어요. 월 예산은 어느 정도로 생각하세요? (예: 30만 원, 100만 원)",stage:"budget"}; }
-  if(slots.stage==="budget"){ slots.budget=t;
-    return {reply:`정리해 드릴게요.\n· 사업: ${slots.name||"(미입력)"}\n· 목표: ${slots.goal||"(미입력)"}\n· 예산: ${t}\n추천 순서: ① 무료 AI 진단으로 우선순위 확인 ② 플레이스/상세페이지 기본 정비 ③ 남은 예산으로 지역·SNS 광고 테스트. 전체 서비스 메뉴에서 각 항목을 눌러 상담을 이어갈 수 있어요.`,stage:"done"}; }
-  return {reply:"좋아요. 맞춤으로 안내하려면 사업명부터 알려주세요. 예시 질문을 눌러 시작해도 돼요.",stage:"name"};
+  if(/진단/.test(t)){ slots.stage="diag_name"; return {reply:"진단할 매장명을 알려주세요.",quickReplies:[]}; }
+  if(slots.stage==="diag_name"){ slots.name=t; slots.stage="recommend";
+    const d=localDiagnosis(t,"소매·상점");
+    return {reply:`'${t}' 샘플 진단 결과예요. 종합 ${d.total}점(${d.grade}등급)입니다.`,
+      cards:[{type:"diagnosis",...d},localRecommend(d.weak.join(" "))],
+      quickReplies:["상담 신청하기","다른 서비스 보기"]}; }
+  if(/상담 신청/.test(t)){ slots.stage="contact"; return {reply:"연락받을 휴대폰 번호나 이메일을 알려주세요.",quickReplies:[]}; }
+  if(slots.stage==="contact"){
+    if(!/^01[016789]-?\d{3,4}-?\d{4}$/.test(t)&&!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(t))
+      return {reply:"연락처 형식을 확인해 주세요. 예: 010-1234-5678",quickReplies:[]};
+    slots.stage="done";
+    const arr=JSON.parse(localStorage.getItem("mn-leads")||"[]");
+    arr.push({kind:"chat",contact:t,name:slots.name,goal:slots.goal,budget:slots.budget,biz});
+    localStorage.setItem("mn-leads",JSON.stringify(arr));
+    return {reply:"상담 신청이 이 브라우저에 저장됐어요. (서버 연결 시 서버에 접수됩니다)",quickReplies:["새 대화 시작"]};
+  }
+  if(slots.stage==="start"||slots.stage==="name"){ slots.name=t; slots.stage="goal";
+    return {reply:`'${t}' 확인했어요. 이번 마케팅으로 이루고 싶은 목표는 무엇인가요?`,
+      quickReplies:["신규 손님 늘리기","상품 순위 올리기","브랜드 알리기","매출·전환 늘리기"]}; }
+  if(slots.stage==="goal"){ slots.goal=t; slots.stage="budget";
+    return {reply:"목표 접수했어요. 월 예산은 어느 정도로 생각하세요?",
+      quickReplies:["30만 원 이하","30만~50만 원","50만~100만 원","100만 원 이상"]}; }
+  if(slots.stage==="budget"){ slots.budget=t; slots.stage="recommend";
+    return {reply:`예산 ${t} 기준으로 추천을 정리했어요.`,cards:[localRecommend(slots.goal)],
+      quickReplies:["상담 신청하기","매장 진단 받아보기","다른 서비스 보기"]}; }
+  slots.stage="recommend";
+  return {reply:"말씀하신 내용을 반영해 추천을 정리했어요.",cards:[localRecommend(t+" "+slots.goal)],
+    quickReplies:["상담 신청하기","다른 서비스 보기"]};
 }
 
 async function sendChat(text){
   text=(text||"").trim(); if(!text) return;
   showView("chat"); $("#hero").style.display="none";
   pushMsg("user",text);
-  pushMsg("agent","생각 중");
+  pushMsg("agent loading","생각 중");
   const loadingIdx=messages.length-1;
-  messages[loadingIdx].role="agent loading"; renderMessages();
-  let reply, stage;
+  let out;
   try{
     const data=await api("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({message:text,biz,slots,messages:messages.slice(-10)})});
-    reply=data.reply; stage=data.stage;
+      body:JSON.stringify({message:text,biz,sessionId})});
+    if(data.sessionId){ sessionId=data.sessionId; localStorage.setItem("mn-session-id",sessionId); }
     if(data.slots) slots={...slots,...data.slots};
+    out={reply:data.reply,cards:data.cards||[],quickReplies:data.quickReplies||[]};
   }catch(e){
     await new Promise(r=>setTimeout(r,500));
-    const out=localReply(text); reply=out.reply; stage=out.stage;
+    out=localReply(text);
   }
-  if(stage) slots.stage=stage;
-  messages[loadingIdx]={role:"agent",text:reply};
+  messages[loadingIdx]={role:"agent",text:out.reply,cards:out.cards||[],quickReplies:out.quickReplies||[]};
   renderMessages(); setPlaceholder();
+}
+async function restoreChat(){
+  if(!sessionId) return;
+  try{
+    const data=await api("/api/chat/history?sessionId="+encodeURIComponent(sessionId));
+    if(data.messages&&data.messages.length){
+      messages=data.messages; slots={...slots,...data.slots};
+      $("#hero").style.display="none"; renderMessages(); setPlaceholder();
+    }
+  }catch(e){ sessionId=""; localStorage.removeItem("mn-session-id"); }
 }
 $("#composer").onsubmit=e=>{e.preventDefault();const v=$("#chatInput").value;$("#chatInput").value="";sendChat(v);};
 $("#panelComposer").onsubmit=e=>{e.preventDefault();const v=$("#panelInput").value;$("#panelInput").value="";sendChat(v);};
-$("#newChat").onclick=()=>{messages=[];slots={stage:"start",name:"",goal:"",budget:""};$("#hero").style.display="";renderMessages();setPlaceholder();showView("chat");};
+$("#newChat").onclick=async()=>{
+  messages=[];slots={stage:"start",name:"",goal:"",budget:""};
+  try{
+    const data=await api("/api/chat/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({biz})});
+    sessionId=data.sessionId; localStorage.setItem("mn-session-id",sessionId);
+  }catch(e){ sessionId=""; localStorage.removeItem("mn-session-id"); }
+  $("#hero").style.display="";renderMessages();setPlaceholder();showView("chat");
+};
 
 /* 플로팅 패널 */
 $("#fab").onclick=()=>{$("#panel").classList.add("open");$("#panel").setAttribute("aria-hidden","false");renderMessages();};
@@ -271,7 +359,7 @@ $("#castingForm").onsubmit=async e=>{
 
 /* ---------- 초기화 ---------- */
 (async function init(){
-  renderBiz(); setPlaceholder(); renderMessages();
+  renderBiz(); setPlaceholder(); renderMessages(); restoreChat();
   try{ services=(await api("/api/services")).services; }catch(e){}
   try{ prices=(await api("/api/prices")).prices; }catch(e){}
   try{ media=(await api("/api/media")).media; }catch(e){}

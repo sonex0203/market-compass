@@ -26,6 +26,7 @@ const DATA_FILES = {
   media: path.join(ROOT, "data", "media.json"),
   leads: path.join(ROOT, "data", "leads.json"),
   diagnoses: path.join(ROOT, "data", "diagnoses.json"),
+  conversations: path.join(ROOT, "data", "conversations.json"),
 };
 
 function readJsonFile(file, fallback){
@@ -140,41 +141,304 @@ function recordDiagnosis(result){
   writeJsonAtomic(DATA_FILES.diagnoses, arr.slice(-1000));
 }
 
-/* ---------- 채팅 규칙 엔진 ---------- */
-function ruleReply(message, slots){
-  const t=String(message||"").trim();
-  slots = Object.assign({stage:"start",name:"",goal:"",budget:""}, slots||{});
-  if(/진단/.test(t)) return {reply:"좋아요. 먼저 사업명(매장명 또는 브랜드명)을 알려주세요. 왼쪽 '매장 진단' 메뉴에서 샘플 리포트도 바로 볼 수 있어요.",stage:"name",slots};
-  if(/가격|비용|얼마/.test(t)) return {reply:"가격표 메뉴에서 공개가와 견적형을 나눠 볼 수 있어요. 대략의 월 예산을 알려주시면 맞는 조합을 골라드릴게요.",stage:"budget",slots};
-  if(/ppl|방송|섭외|인플루언서/i.test(t)) return {reply:"방송·PPL 섭외 메뉴에서 매체별 단가 범위를 확인할 수 있어요. 희망 매체와 예산을 알려주시면 추천 신청을 도와드릴게요.",stage:"budget",slots};
-  if(slots.stage==="name"){ slots.name=t;
-    return {reply:`'${t}' 확인했어요. 이번 마케팅으로 이루고 싶은 목표는 무엇인가요? (예: 신규 손님 늘리기, 상품 순위 올리기)`,stage:"goal",slots}; }
-  if(slots.stage==="goal"){ slots.goal=t;
-    return {reply:"목표 접수했어요. 월 예산은 어느 정도로 생각하세요? (예: 30만 원, 100만 원)",stage:"budget",slots}; }
-  if(slots.stage==="budget"){ slots.budget=t;
-    return {reply:`정리해 드릴게요.\n· 사업: ${slots.name||"(미입력)"}\n· 목표: ${slots.goal||"(미입력)"}\n· 예산: ${t}\n추천 순서: ① 무료 AI 진단으로 우선순위 확인 ② 플레이스/상세페이지 기본 정비 ③ 남은 예산으로 지역·SNS 광고 테스트. 전체 서비스 메뉴에서 각 항목을 눌러 상담을 이어갈 수 있어요.`,stage:"done",slots}; }
-  return {reply:"좋아요. 맞춤으로 안내하려면 사업명부터 알려주세요. 예시 질문을 눌러 시작해도 돼요.",stage:"name",slots};
+/* ---------- 대화 세션 저장소 (메모리 + 파일 기록) ---------- */
+const BIZ_LABELS = { offline:"오프라인 매장", online:"온라인 셀러", startup:"스타트업·기업" };
+let conversations = (() => {
+  const arr = readJsonFile(DATA_FILES.conversations, []);
+  return Array.isArray(arr) ? arr : [];
+})();
+const convById = new Map(conversations.map(c => [c.id, c]));
+function persistConversations(){
+  conversations = conversations.slice(-200);
+  try { writeJsonAtomic(DATA_FILES.conversations, conversations); } catch(e) { /* 기록 실패해도 대화는 계속 */ }
+}
+function newSlots(){ return { stage:"start", name:"", goal:"", budget:"", budgetAmount:null,
+  contact:"", selectedService:"", pending:"", diagType:"" }; }
+function createConversation(biz){
+  const conv = { id: crypto.randomBytes(16).toString("hex"),
+    biz: BIZ_LABELS[biz] ? biz : "offline", slots: newSlots(), messages: [],
+    leadId: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  conversations.push(conv); convById.set(conv.id, conv); persistConversations();
+  return conv;
+}
+function getConversation(id, biz){
+  if (id && /^[a-f0-9]{32}$/.test(String(id)) && convById.has(String(id)))
+    return convById.get(String(id));
+  return createConversation(biz);
+}
+function pushMessage(conv, role, text, extra){
+  conv.messages.push({ role, text, at: new Date().toISOString(), ...(extra || {}) });
+  conv.messages = conv.messages.slice(-100);
+  conv.updatedAt = new Date().toISOString();
 }
 
-/* ---------- Gemini API (키가 있을 때만) ---------- */
-async function geminiReply(message, biz, slots, history){
-  const system = "당신은 '마켓나침반'의 마케팅 에이전트 '나침'입니다. 한국어로 짧고 실용적으로 답하세요. " +
-    "사업 유형: " + (biz||"offline") + ". 현재 수집된 정보: " + JSON.stringify(slots||{}) +
-    ". 부족한 정보(사업명, 목표, 예산)가 있으면 한 번에 하나씩 물어보세요. 가격을 지어내지 마세요.";
-  const contents = [];
-  for(const m of (history||[]).slice(-8)){
-    if(!m || !m.text || m.text==="생각 중") continue;
-    contents.push({ role: m.role==="user" ? "user" : "model", parts:[{text:String(m.text)}] });
+/* ---------- 예산 파싱 / 연락처 검증 ---------- */
+function parseBudget(text){
+  const t = String(text || "").replace(/,/g, "");
+  const range = t.match(/(\d+(?:\.\d+)?)\s*만\s*(?:원)?\s*[~\-–]\s*(\d+(?:\.\d+)?)\s*만/);
+  if (range) return Math.round(parseFloat(range[2]) * 10000);
+  const man = t.match(/(\d+(?:\.\d+)?)\s*만\s*원?/);
+  if (man) return Math.round(parseFloat(man[1]) * 10000);
+  const wonM = t.match(/(\d{4,})\s*원/);
+  if (wonM) return parseInt(wonM[1], 10);
+  if (/무료|0원|없/.test(t)) return 0;
+  return null;
+}
+const validContact = v => {
+  const t = String(v || "").trim();
+  return /^01[016789]-?\d{3,4}-?\d{4}$/.test(t) ||
+         /^0\d{1,2}-?\d{3,4}-?\d{4}$/.test(t) ||
+         /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(t);
+};
+const fmtWon = n => n == null ? "" : Number(n).toLocaleString("ko-KR") + "원";
+
+/* ---------- 서비스 추천 엔진 ---------- */
+const INTENT_KEYWORDS = [
+  [/리뷰/, ["리뷰 관리 코칭"]], [/플레이스|네이버.*순위|순위.*올/, ["플레이스 최적화","플레이스 광고 세팅","상품 순위 진단"]],
+  [/사진|촬영/, ["매장 사진 촬영"]], [/숏폼|릴스|틱톡|영상/, ["숏폼 영상 제작","SNS 광고 운영"]],
+  [/상세페이지/, ["상세페이지 제작"]], [/홈페이지|웹사이트|랜딩/, ["홈페이지 제작"]],
+  [/챗봇|자동응답|문의.*자동/, ["AI 챗봇 구축"]], [/보도자료|언론|기사/, ["보도자료 배포"]],
+  [/인플루언서|크리에이터/, ["인플루언서 마케팅"]], [/ppl|방송/i, ["방송 PPL"]],
+  [/연예인|섭외/, ["연예인 섭외","인플루언서 마케팅"]], [/라디오/, ["라디오 광고"]],
+  [/검색\s*광고|키워드\s*광고/, ["검색 광고 대행"]], [/sns|인스타|소셜/i, ["SNS 광고 운영"]],
+  [/지역|동네|근처|상권/, ["지역 커뮤니티 홍보","상권 분석 리포트","플레이스 광고 세팅"]],
+  [/상권|입지/, ["상권 분석 리포트"]], [/키워드|검색량/, ["키워드 도구"]],
+  [/ai.*추천|추천.*노출|geo/i, ["AI 추천 노출 점검"]], [/손익|마진|객단가/, ["손익 시뮬레이터"]],
+  [/광고비|예산.*계산/, ["광고비 계산기"]], [/가이드|방법|노하우/, ["마케팅 가이드"]],
+  [/손님|고객.*늘|방문|유입|매출/, ["플레이스 최적화","SNS 광고 운영","지역 커뮤니티 홍보","검색 광고 대행"]],
+  [/브랜드|런칭|인지도|알리/, ["보도자료 배포","인플루언서 마케팅","방송 PPL","AI 추천 노출 점검"]],
+  [/판매|주문|전환|구매/, ["상세페이지 제작","검색 광고 대행","숏폼 영상 제작"]],
+];
+const WEAK_AREA_SERVICES = {
+  "리뷰": ["리뷰 관리 코칭"], "노출": ["플레이스 최적화","플레이스 광고 세팅","AI 추천 노출 점검"],
+  "사진": ["매장 사진 촬영","플레이스 최적화"], "SNS": ["SNS 광고 운영","숏폼 영상 제작","인플루언서 마케팅"],
+  "채널 다양성": ["지역 커뮤니티 홍보","홈페이지 제작","AI 챗봇 구축"],
+};
+function priceForService(service){
+  const norm = s => String(s).replace(/\s|\(.*?\)/g, "");
+  return prices.find(p => p.title === service.title) ||
+         prices.find(p => norm(p.title).startsWith(norm(service.title))) ||
+         prices.find(p => norm(service.title).startsWith(norm(p.title))) || null;
+}
+function priceLabel(p){
+  if (!p) return "상담 후 견적";
+  if (p.type === "free") return "무료";
+  if (p.type === "quote") return "견적형 · 상담 후 확정";
+  return fmtWon(p.price) + " (부가세 포함)";
+}
+function recommendServices({ biz, goal, budgetAmount, text, weakAreas, limit }){
+  const hay = [goal || "", text || ""].join(" ");
+  const intentTitles = new Map();
+  for (const [re, titles] of INTENT_KEYWORDS)
+    if (re.test(hay)) titles.forEach((t, i) => intentTitles.set(t, Math.max(intentTitles.get(t) || 0, 40 - i * 6)));
+  const weakTitles = new Map();
+  for (const area of weakAreas || [])
+    (WEAK_AREA_SERVICES[area] || []).forEach((t, i) => weakTitles.set(t, Math.max(weakTitles.get(t) || 0, 38 - i * 6)));
+  return services.map(s => {
+    let score = 0; const reasons = [];
+    if (biz && s.biz.includes(biz)) { score += 25; reasons.push((BIZ_LABELS[biz] || biz) + "에 맞는 서비스"); }
+    else if (biz) score -= 30;
+    if (intentTitles.has(s.title)) { score += intentTitles.get(s.title); reasons.push("말씀하신 목표·키워드와 직접 연결"); }
+    if (weakTitles.has(s.title)) { score += weakTitles.get(s.title); reasons.push("진단 약점 영역 보완"); }
+    for (const w of hay.split(/\s+/).filter(w => w.length >= 2))
+      if ((s.title + s.desc + s.category).includes(w)) score += 4;
+    const p = priceForService(s);
+    if (budgetAmount != null && p){
+      if (p.type === "free") { score += 12; reasons.push("무료로 시작 가능"); }
+      else if (p.type === "fixed" && p.price <= budgetAmount) { score += 15; reasons.push("예산 " + fmtWon(budgetAmount) + " 안"); }
+      else if (p.type === "fixed") score -= 12;
+    }
+    if ((s.badges || []).includes("무료")) score += 5;
+    if ((s.badges || []).includes("NEW")) score += 3;
+    if (!reasons.length) reasons.push(s.category + " 영역 기본 정비");
+    return { serviceId: s.id, icon: s.icon, title: s.title, desc: s.desc, category: s.category,
+             price: p ? p.price : null, priceType: p ? p.type : "quote",
+             priceLabel: priceLabel(p), score, reason: reasons.slice(0, 2).join(" · ") };
+  }).filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, limit || 3);
+}
+function buildQuote(recommendations, budgetAmount){
+  const items = []; let total = 0;
+  for (const r of recommendations){
+    if (r.priceType === "quote") { items.push({ ...r, included: false, note: "견적형 — 상담 후 확정" }); continue; }
+    if (budgetAmount == null || total + (r.price || 0) <= budgetAmount){
+      total += r.price || 0; items.push({ ...r, included: true });
+    } else items.push({ ...r, included: false, note: "예산 초과로 제외" });
   }
-  contents.push({ role:"user", parts:[{text:String(message)}] });
+  return { type: "quote", budgetAmount, items, total,
+           remaining: budgetAmount == null ? null : budgetAmount - total,
+           rangeLabel: total ? fmtWon(total) + " ~ " + fmtWon(Math.round(total * 1.2 / 1000) * 1000) + " 예상 (견적형 제외, 부가세 포함)"
+                             : "공개가 항목 없음 — 견적 상담 필요" };
+}
+const QUICK = {
+  goal: ["신규 손님 늘리기", "상품 순위 올리기", "브랜드 알리기", "매출·전환 늘리기"],
+  budget: ["30만 원 이하", "30만~50만 원", "50만~100만 원", "100만 원 이상"],
+  afterRecommend: ["상담 신청하기", "매장 진단 받아보기", "다른 서비스 보기"],
+  yesNo: ["네, 신청할게요", "아니요, 더 볼게요"],
+  done: ["새 대화 시작", "다른 서비스 보기"],
+};
+
+/* ---------- 채팅 규칙 엔진 (단계 흐름 + 카드) ---------- */
+function chatReply(conv, message){
+  const t = String(message || "").trim();
+  const slots = conv.slots;
+  const biz = conv.biz;
+  const out = (reply, stage, cards, quickReplies) => {
+    if (stage) slots.stage = stage;
+    return { reply, stage: slots.stage, slots: { ...slots },
+             cards: cards || [], quickReplies: quickReplies || [] };
+  };
+  const recommendOut = (intro, weakAreas) => {
+    const recs = recommendServices({ biz, goal: slots.goal, budgetAmount: slots.budgetAmount,
+                                     text: t, weakAreas, limit: 3 });
+    const cards = [{ type: "recommendations", title: "맞춤 추천 서비스", items: recs }];
+    if (slots.budgetAmount != null) cards.push(buildQuote(recs, slots.budgetAmount));
+    return out(intro, "recommend", cards, QUICK.afterRecommend);
+  };
+  const runDiagnosis = name => {
+    const type = slots.diagType || (biz === "offline" ? "소매·상점" : "기타");
+    const result = diagnose(name, type);
+    try { recordDiagnosis(result); } catch(e) {}
+    slots.name = name;
+    const recs = recommendServices({ biz, goal: slots.goal, budgetAmount: slots.budgetAmount,
+                                     text: "", weakAreas: result.weak, limit: 3 });
+    return out(`'${name}' 샘플 진단 결과예요. 종합 ${result.total}점(${result.grade}등급)` +
+      (result.weak.length ? `, 약점은 ${result.weak.join(", ")} 영역이에요.` : "으로 전 영역이 고른 편이에요.") +
+      " 약점을 보완할 서비스도 함께 골라봤어요.",
+      "recommend",
+      [{ ...result, type: "diagnosis", diagType: result.type }, { type: "recommendations", title: "약점 보완 추천", items: recs }],
+      QUICK.afterRecommend);
+  };
+
+  /* 새 대화 / 초기화 */
+  if (/^(새 대화|처음부터|초기화)/.test(t)){
+    conv.slots = newSlots();
+    return out("새 대화를 시작해요. 사업명(매장명 또는 브랜드명)부터 알려주세요.", "name", [], []);
+  }
+  /* 상담 신청 의도 (서비스 카드 버튼 포함) */
+  const consultMatch = t.match(/^(.+?)\s*상담\s*(신청|하고 싶어|할게요|부탁)/);
+  if (consultMatch && services.some(s => s.title === consultMatch[1].trim())){
+    slots.selectedService = consultMatch[1].trim();
+    return out(`'${slots.selectedService}' 상담 신청을 도와드릴게요. 연락받을 휴대폰 번호나 이메일을 알려주세요.`,
+               "contact", [], []);
+  }
+  if (/상담 신청|신청할게요|연락.*주세요/.test(t) && slots.stage !== "contact"){
+    if (!slots.selectedService){
+      const recs = recommendServices({ biz, goal: slots.goal, budgetAmount: slots.budgetAmount, text: t, limit: 1 });
+      if (recs[0]) slots.selectedService = recs[0].title;
+    }
+    return out((slots.selectedService ? `'${slots.selectedService}' 기준으로 ` : "") +
+               "상담 신청을 접수할게요. 연락받을 휴대폰 번호나 이메일을 알려주세요.", "contact", [], []);
+  }
+  /* 연락처 단계 */
+  if (slots.stage === "contact"){
+    if (!validContact(t))
+      return out("연락처 형식을 확인해 주세요. 예: 010-1234-5678 또는 name@example.com", "contact", [], []);
+    slots.contact = t;
+    const record = saveLead({ kind: "chat", contact: t, name: slots.name, biz,
+      budget: slots.budget || (slots.budgetAmount != null ? fmtWon(slots.budgetAmount) : ""),
+      service: slots.selectedService,
+      message: [slots.goal && "목표: " + slots.goal, slots.name && "사업: " + slots.name].filter(Boolean).join(" / ") });
+    conv.leadId = record.id;
+    return out(`상담 신청이 접수됐어요. 입력하신 연락처(${t})로 담당자가 연락드릴게요.` +
+               (slots.selectedService ? ` 신청 서비스: ${slots.selectedService}` : ""),
+               "done", [], QUICK.done);
+  }
+  /* 진단 의도 */
+  if (/진단/.test(t)){
+    const m = t.match(/^(.{2,30}?)(?:\s*(?:매장|가게|브랜드))?\s*(?:을|를)?\s*진단/);
+    const extracted = m && !/^(우리|내|매장|가게|상품|순위)/.test(m[1].trim()) ? m[1].trim() : "";
+    const name = extracted || slots.name;
+    if (name) return runDiagnosis(name);
+    slots.pending = "diagnosis";
+    return out("진단할 매장명(또는 브랜드명)을 알려주세요.", "diag_name", [], []);
+  }
+  if (slots.stage === "diag_name"){
+    slots.pending = "";
+    return runDiagnosis(t);
+  }
+  /* 가격·견적 의도 */
+  if (/가격|비용|견적|얼마/.test(t)){
+    const amount = parseBudget(t);
+    if (amount != null){ slots.budget = t; slots.budgetAmount = amount; }
+    if (slots.budgetAmount != null)
+      return recommendOut(`예산 ${fmtWon(slots.budgetAmount)} 기준으로 맞는 서비스와 예상 비용을 계산했어요. 공개가는 부가세 포함이고, 견적형은 상담 후 확정돼요.`);
+    slots.pending = "quote";
+    return out("월 예산은 어느 정도로 생각하세요? 구간을 고르거나 직접 입력해 주세요.", "budget", [], QUICK.budget);
+  }
+  /* 방송·PPL 의도 */
+  if (/ppl|방송|섭외|인플루언서/i.test(t) && slots.stage !== "budget"){
+    slots.goal = slots.goal || t;
+    return recommendOut("방송·PPL·섭외 쪽으로 맞는 서비스를 골라봤어요. 매체별 단가 범위는 '방송·PPL 섭외' 메뉴에서도 볼 수 있어요.");
+  }
+  /* 다른 서비스 보기 */
+  if (/다른 서비스|더 볼게요|다른 추천/.test(t))
+    return recommendOut("다른 각도로 다시 골라봤어요. 목표나 예산을 바꾸고 싶으면 그대로 말씀해 주세요.");
+  /* 단계 흐름 */
+  if (slots.stage === "name" || slots.stage === "start"){
+    if (slots.stage === "start" && t.length > 40 && !slots.name){
+      /* 긴 첫 문장은 목표로 보고 사업명을 묻는다 */
+      slots.goal = t;
+      return out("좋아요, 목표를 접수했어요. 맞춤 추천을 위해 사업명(매장명 또는 브랜드명)을 알려주세요.", "name", [], []);
+    }
+    slots.name = t;
+    return out(`'${t}' 확인했어요. 이번 마케팅으로 이루고 싶은 목표는 무엇인가요?`, "goal", [], QUICK.goal);
+  }
+  if (slots.stage === "goal"){
+    slots.goal = t;
+    return out("목표 접수했어요. 월 예산은 어느 정도로 생각하세요?", "budget", [], QUICK.budget);
+  }
+  if (slots.stage === "budget"){
+    const amount = parseBudget(t);
+    if (amount == null && !/이상|미정|모르/.test(t))
+      return out("예산 구간을 고르거나 '50만 원'처럼 입력해 주세요.", "budget", [], QUICK.budget);
+    slots.budget = t; slots.budgetAmount = amount;
+    const pending = slots.pending; slots.pending = "";
+    return recommendOut(
+      (slots.name ? `'${slots.name}'` : "사업") + " 맞춤 추천이에요." +
+      (amount != null ? ` 예산 ${fmtWon(amount)} 안에서 조합과 예상 비용까지 계산했어요.` : " 예산이 정해지면 조합 비용도 계산해 드릴게요.") +
+      (pending === "quote" ? "" : ""));
+  }
+  if (slots.stage === "recommend" || slots.stage === "done"){
+    const amount = parseBudget(t);
+    if (amount != null && /예산|만\s*원|원/.test(t)){
+      slots.budget = t; slots.budgetAmount = amount;
+      return recommendOut(`예산을 ${fmtWon(amount)}로 바꿔 다시 계산했어요.`);
+    }
+    if (/목표|바꾸|변경/.test(t)) return out("새 목표를 알려주세요.", "goal", [], QUICK.goal);
+    return recommendOut("말씀하신 내용을 반영해 추천을 다시 정리했어요. 상담을 원하시면 아래 버튼을 눌러주세요.");
+  }
+  return out("맞춤으로 안내하려면 사업명부터 알려주세요.", "name", [], []);
+}
+
+/* ---------- Gemini API (키가 있을 때만, 실패 시 규칙 엔진 폴백) ---------- */
+async function geminiPolish(conv, message, ruled){
+  const catalog = services.map(s => {
+    const p = priceForService(s);
+    return `- ${s.title} (${s.category}, ${priceLabel(p)}): ${s.desc}`;
+  }).join("\n");
+  const cardSummary = (ruled.cards || []).map(c =>
+    c.type === "recommendations" ? "추천 카드: " + c.items.map(i => `${i.title}(${i.priceLabel}, 이유: ${i.reason})`).join(", ")
+    : c.type === "diagnosis" ? `진단 카드: ${c.name} ${c.total}점 ${c.grade}등급, 약점 ${c.weak.join(",") || "없음"}`
+    : c.type === "quote" ? `견적 카드: ${c.rangeLabel}` : "").filter(Boolean).join("\n");
+  const system = "당신은 '마켓나침반'의 마케팅 에이전트 '나침'입니다. 한국어로 짧고 실용적으로 답하세요.\n" +
+    "사업 유형: " + (BIZ_LABELS[conv.biz] || conv.biz) + "\n수집된 정보: " + JSON.stringify(conv.slots) +
+    "\n아래 규칙 엔진이 만든 답변 초안의 사실·숫자·질문 의도를 그대로 유지하면서 자연스럽게 다듬으세요. " +
+    "가격을 지어내지 말고, 카드에 있는 내용은 반복 나열하지 말고 한두 문장으로 안내하세요.\n" +
+    "서비스 카탈로그:\n" + catalog + (cardSummary ? "\n이번 답변 카드:\n" + cardSummary : "") +
+    "\n답변 초안: " + ruled.reply;
+  const contents = [];
+  for (const m of conv.messages.slice(-10))
+    contents.push({ role: m.role === "user" ? "user" : "model", parts: [{ text: String(m.text) }] });
+  contents.push({ role: "user", parts: [{ text: String(message) }] });
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
-  const res = await fetch(url, { method:"POST",
-    headers:{ "Content-Type":"application/json", "x-goog-api-key": GEMINI_API_KEY },
-    body: JSON.stringify({ systemInstruction:{parts:[{text:system}]}, contents }) });
-  if(!res.ok) throw new Error("Gemini API "+res.status);
+  const res = await fetch(url, { method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY },
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents }),
+    signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error("Gemini API " + res.status);
   const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.map(p=>p.text||"").join("").trim();
-  if(!text) throw new Error("Gemini 빈 응답");
+  const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim();
+  if (!text) throw new Error("Gemini 빈 응답");
   return text;
 }
 
@@ -223,6 +487,14 @@ const COLLECTIONS = {
   media:    { get: () => media,    set: v => { media = v; },    validate: validateMedia },
 };
 
+function convSummary(c){
+  const last = c.messages[c.messages.length - 1];
+  return { id: c.id, biz: c.biz, name: c.slots?.name || "", goal: c.slots?.goal || "",
+           stage: c.slots?.stage || "", messageCount: c.messages.length,
+           leadId: c.leadId || null, createdAt: c.createdAt, updatedAt: c.updatedAt,
+           lastMessage: last ? String(last.text).slice(0, 80) : "" };
+}
+
 /* ---------- 관리자 API ---------- */
 async function handleAdmin(req, res, url, p){
   if (p === "/api/admin/login" && req.method === "POST"){
@@ -241,6 +513,8 @@ async function handleAdmin(req, res, url, p){
     for (const l of leads) if (byStatus[l.status] !== undefined) byStatus[l.status]++;
     return sendJson(res, 200, {
       leads: { total: leads.length, byStatus, recent: leads.slice(-5).reverse() },
+      conversations: { total: conversations.length,
+                       recent: conversations.slice(-5).reverse().map(convSummary) },
       services: services.length, prices: prices.length, media: media.length,
       diagnoses: { total: diagnoses.length,
                    avgScore: diagnoses.length
@@ -270,6 +544,22 @@ async function handleAdmin(req, res, url, p){
     leads[idx] = { ...leads[idx], status: body.status, updatedAt: new Date().toISOString() };
     writeJsonAtomic(DATA_FILES.leads, leads);
     return sendJson(res, 200, { ok: true, lead: leads[idx] });
+  }
+
+  if (p === "/api/admin/conversations" && req.method === "GET"){
+    const id = url.searchParams.get("id");
+    if (id){
+      const conv = convById.get(id);
+      if (!conv) return sendJson(res, 404, { error: "대화를 찾을 수 없습니다." });
+      return sendJson(res, 200, { conversation: conv });
+    }
+    return sendJson(res, 200, { conversations: conversations.slice().reverse().map(convSummary) });
+  }
+  const convMatch = p.match(/^\/api\/admin\/conversations\/([a-f0-9]{32})$/);
+  if (convMatch && req.method === "GET"){
+    const conv = convById.get(convMatch[1]);
+    if (!conv) return sendJson(res, 404, { error: "대화를 찾을 수 없습니다." });
+    return sendJson(res, 200, { conversation: conv });
   }
 
   const m = p.match(/^\/api\/admin\/(services|prices|media)$/);
@@ -341,19 +631,39 @@ const server = http.createServer(async (req,res)=>{
       const record=saveLead(lead);
       return sendJson(res,201,{ok:true,id:record.id});
     }
+    if(p==="/api/chat/session" && req.method==="POST"){
+      const body=await readBody(req);
+      const conv=createConversation(body.biz);
+      return sendJson(res,201,{sessionId:conv.id,biz:conv.biz,slots:conv.slots,messages:[]});
+    }
+    if(p==="/api/chat/history" && req.method==="GET"){
+      const id=url.searchParams.get("sessionId")||"";
+      const conv=convById.get(id);
+      if(!conv) return sendJson(res,404,{error:"세션을 찾을 수 없습니다."});
+      return sendJson(res,200,{sessionId:conv.id,biz:conv.biz,slots:conv.slots,messages:conv.messages});
+    }
+    if(p==="/api/chat/reset" && req.method==="POST"){
+      const body=await readBody(req);
+      const conv=createConversation(body.biz);
+      return sendJson(res,201,{sessionId:conv.id,biz:conv.biz,slots:conv.slots,messages:[]});
+    }
     if(p==="/api/chat" && req.method==="POST"){
       const body=await readBody(req);
-      const message=String(body.message||"").trim();
+      const message=String(body.message||"").trim().slice(0,1000);
       if(!message) return sendJson(res,400,{error:"메시지가 비어 있습니다."});
-      const ruled=ruleReply(message, body.slots);
-      ruled.slots.stage=ruled.stage;
+      const conv=getConversation(body.sessionId, body.biz);
+      if(body.biz && BIZ_LABELS[body.biz]) conv.biz=body.biz;
+      const ruled=chatReply(conv, message);
+      let reply=ruled.reply, engine="rule";
       if(GEMINI_API_KEY){
-        try{
-          const reply=await geminiReply(message, body.biz, ruled.slots, body.messages);
-          return sendJson(res,200,{reply,stage:ruled.stage,slots:ruled.slots,engine:"gemini"});
-        }catch(e){ /* 폴백 */ }
+        try{ reply=await geminiPolish(conv, message, ruled); engine="gemini"; }
+        catch(e){ /* 규칙 엔진 폴백 */ }
       }
-      return sendJson(res,200,{...ruled,engine:"rule"});
+      pushMessage(conv,"user",message);
+      pushMessage(conv,"agent",reply,{cards:ruled.cards,quickReplies:ruled.quickReplies});
+      persistConversations();
+      return sendJson(res,200,{sessionId:conv.id,reply,stage:ruled.stage,slots:ruled.slots,
+                              cards:ruled.cards,quickReplies:ruled.quickReplies,engine});
     }
     if(p.startsWith("/api/")) return sendJson(res,404,{error:"없는 API입니다."});
 

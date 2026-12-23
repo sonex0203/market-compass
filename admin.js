@@ -34,7 +34,7 @@ $("#logoutBtn").onclick = async () => {
 };
 
 /* ---------- 탭 ---------- */
-const loaders = { dashboard: loadDashboard, leads: loadLeads,
+const loaders = { dashboard: loadDashboard, leads: loadLeads, conversations: loadConversations,
   services: () => loadCollection("services"), prices: () => loadCollection("prices"),
   media: () => loadCollection("media") };
 $("#tabs").addEventListener("click", e => {
@@ -52,6 +52,7 @@ async function loadDashboard(){
   const cards = [
     [s.leads.total, "상담 신청 (신규 " + s.leads.byStatus["신규"] + ")"],
     [s.diagnoses.total, "진단 실행" + (s.diagnoses.avgScore !== null ? " · 평균 " + s.diagnoses.avgScore + "점" : "")],
+    [s.conversations ? s.conversations.total : 0, "채팅 대화"],
     [s.services, "서비스"], [s.prices, "가격 항목"], [s.media, "매체"],
   ];
   $("#statCards").innerHTML = cards.map(([n, label]) =>
@@ -95,6 +96,38 @@ async function loadLeads(){
       body: JSON.stringify({ id: btn.dataset.leadDelete }) });
     loadLeads();
   });
+}
+
+/* ---------- 대화 기록 ---------- */
+async function loadConversations(){
+  const { conversations } = await api("/api/admin/conversations");
+  if (!conversations.length) {
+    $("#conversationList").innerHTML = '<div class="empty">대화 기록이 없습니다.</div>'; return;
+  }
+  $("#conversationList").innerHTML = `<table><thead><tr>
+    <th>최근 대화</th><th>사업/목표</th><th>메시지</th><th></th></tr></thead><tbody>` +
+    conversations.map(c => `<tr>
+      <td>${fmtDate(c.updatedAt)}<br><span class="muted">${esc(c.lastMessage)}</span></td>
+      <td><strong>${esc(c.name || "-")}</strong><br>${esc(c.goal || "")}
+        ${c.leadId ? '<br><span class="badge">상담 신청됨</span>' : ""}</td>
+      <td>${c.messageCount}개<br><span class="muted">${esc(c.stage)}</span></td>
+      <td><button data-conv="${esc(c.id)}">보기</button></td></tr>`).join("") + "</tbody></table>";
+  document.querySelectorAll("[data-conv]").forEach(b => b.onclick = () => loadConversationDetail(b.dataset.conv));
+}
+async function loadConversationDetail(id){
+  const { conversation: c } = await api("/api/admin/conversations/" + id);
+  $("#conversationDetail").innerHTML =
+    `<p class="muted">${esc(BIZ_LABELS[c.biz] || c.biz)} · ${fmtDate(c.createdAt)} 시작` +
+    (c.slots.name ? ` · 사업: ${esc(c.slots.name)}` : "") +
+    (c.slots.goal ? ` · 목표: ${esc(c.slots.goal)}` : "") +
+    (c.slots.budget ? ` · 예산: ${esc(c.slots.budget)}` : "") + `</p>` +
+    c.messages.map(m => `<div class="conv-msg ${m.role}"><strong>${m.role === "user" ? "사용자" : "나침"}</strong>
+      <span class="muted">${fmtDate(m.at)}</span><p>${esc(m.text)}</p>` +
+      (m.cards && m.cards.length ? `<p class="muted">카드: ${m.cards.map(x =>
+        x.type === "recommendations" ? "추천(" + x.items.map(i => esc(i.title)).join(", ") + ")"
+        : x.type === "diagnosis" ? `진단 ${x.total}점`
+        : x.type === "quote" ? "견적 " + esc(x.rangeLabel) : esc(x.type)).join(" · ")}</p>` : "") +
+      `</div>`).join("");
 }
 
 /* ---------- 카탈로그 CRUD ---------- */
