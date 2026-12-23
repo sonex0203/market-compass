@@ -14,8 +14,9 @@ AI 마케팅 에이전트 웹앱입니다. 기존 서비스의 **구조와 기�
 - 전체 서비스 카탈로그: 검색 + 사업 유형/카테고리 필터 (6개 카테고리, 24개 서비스)
 - 가격표: 공개가(정가 취소선+할인가, 부가세 포함) / 견적형 / 무료 구분
 - 매장 진단 실데이터 연동 (`data-sources.js`):
-  - 네이버 지역검색(매장 검색·플레이스 등록 여부), 블로그 검색(언급 수·최근 글),
-    쇼핑 검색(상품 수·가격대, 셀러용), 카카오 로컬(장소 교차 확인)
+  - NAVER API HUB 지역검색(매장 검색·플레이스 등록 여부), 블로그 검색(언급 수·최근 글),
+    웹문서 검색(웹 언급량, 셀러·브랜드용), 카카오 로컬(장소 교차 확인)
+    (쇼핑 검색 API는 2026-07-31 종료되어 웹문서 언급량으로 대체)
   - 키가 있으면 조회 결과를 점수에 반영하고 영역별 근거(실데이터/추정)와
     데이터 출처·조회 시각을 리포트에 표시. 키가 없거나 조회 실패 시 샘플 점수로
     폴백하고 화면에 샘플임을 명시
@@ -75,11 +76,15 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 기본 상태에서는 API 키가 없어 매장 진단이 **샘플 모드**(입력 기반 결정적 점수)로
 동작하고 화면에도 샘플임이 표시됩니다. 아래 키를 설정하면 실데이터 모드로 바뀝니다.
 
-### 네이버 검색 API 키 발급
+### 네이버 검색 API 키 발급 (NAVER API HUB)
 
-1. [네이버 개발자센터](https://developers.naver.com)에 로그인 → **Application > 애플리케이션 등록**
-2. 사용 API에서 **검색**을 선택하고, 웹 서비스 URL에 배포 주소(로컬은 `http://localhost:3000`) 입력
-3. 발급된 **Client ID / Client Secret**을 환경변수로 설정
+2026-07-31부터 검색 API 신규 발급은 네이버 개발자센터가 아닌
+네이버클라우드 **NAVER API HUB**에서 이뤄집니다.
+
+1. [네이버클라우드 콘솔](https://console.ncloud.com)에 로그인 (가입 시 결제수단 등록 필요, API 자체는 현재 무료)
+2. **Menu > Application Services > NAVER API HUB** → **Subscription**에서 서비스 이용 신청
+3. **Application > Application 등록** → 사용할 API(지역·블로그·웹문서 등) 선택 → 이름 입력
+4. 등록한 Application의 **인증 정보**에서 **Client ID / Client Secret**을 확인해 환경변수로 설정
 
 ### 카카오 로컬 API 키 발급 (선택)
 
@@ -134,7 +139,7 @@ TOSS_CLIENT_KEY=live_ck_... TOSS_SECRET_KEY=live_sk_... node server.js
 | POST | `/api/diagnosis` (`/api/diagnose` 별칭) | 매장 진단 `{name, type, biz, candidate}` → 점수 리포트(실데이터/샘플 구분·출처 포함), 실행 기록 저장 |
 | GET | `/api/data-sources` | 실데이터 연결 여부 (`mode`: live/sample, 키 자체는 노출 안 함) |
 | GET | `/api/stores/search?q=` | 매장 후보 검색 (네이버 지역검색 + 카카오 로컬, 중복 제거) |
-| GET | `/api/shopping/search?q=` | 네이버 쇼핑 상품 수·가격대 (셀러용) |
+| GET | `/api/web/search?q=` | 네이버 웹문서 언급량 (셀러·브랜드용) |
 | POST/GET | `/api/rank-check` | 플레이스 순위 조회 `{keyword, storeName}` → 상위 5개 노출 순위 |
 | POST | `/api/leads` | 상담/섭외 신청 접수 → `data/leads.json`에 저장 |
 | POST | `/api/chat/session` | 새 대화 세션 생성 `{biz}` → `{sessionId, slots, messages}` |
@@ -186,7 +191,7 @@ TOSS_CLIENT_KEY=live_ck_... TOSS_SECRET_KEY=live_sk_... node server.js
 | `SESSION_SECRET` | (서버 시작마다 무작위) | 세션 쿠키 서명 키. 고정하면 재시작 후에도 로그인 유지 |
 | `TOSS_CLIENT_KEY` | (없음) | 토스페이먼츠 클라이언트 키 (프론트 결제위젯용) |
 | `TOSS_SECRET_KEY` | (없음 → 테스트 결제 모드) | 토스페이먼츠 시크릿 키 (서버 승인용). 설정 시 실제 결제 |
-| `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | (없음 → 샘플 모드) | 네이버 검색 API 키 (지역·블로그·쇼핑). 둘 다 설정해야 활성화 |
+| `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | (없음 → 샘플 모드) | NAVER API HUB 검색 API 키 (지역·블로그·웹문서). 둘 다 설정해야 활성화 |
 | `KAKAO_REST_API_KEY` | (없음) | 카카오 로컬 장소검색 REST API 키 (선택, 교차 확인용) |
 | `DATA_CACHE_TTL_MS` | `3600000` | 실데이터 조회 캐시 유지 시간 |
 | `DATA_API_TIMEOUT_MS` | `5000` | 실데이터 API 호출 타임아웃 |

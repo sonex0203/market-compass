@@ -243,18 +243,18 @@ async function diagnoseSmart(name, type, opts){
   opts = opts || {};
   const sample = diagnoseSample(name, type);
   if (!dataSources.status().anyConfigured) return sample;
-  const wantShopping = opts.biz === "online" || /쇼핑|셀러|스토어/.test(type || "");
-  const [local, blog, kakao, shopping] = await Promise.all([
+  const wantWeb = opts.biz === "online" || opts.biz === "startup" || /쇼핑|셀러|스토어|브랜드/.test(type || "");
+  const [local, blog, kakao, web] = await Promise.all([
     dataSources.searchLocal(name, 5),
     dataSources.searchBlog(name, 5),
     dataSources.searchKakao(name, 5),
-    wantShopping ? dataSources.searchShopping(name, 10) : Promise.resolve(null),
+    wantWeb ? dataSources.searchWeb(name, 10) : Promise.resolve(null),
   ]);
   const real = buildRealDiagnosis({ name, type, candidate: opts.candidate || null,
-    local, blog, kakao, shopping, sampleScores: sample.scores });
+    local, blog, kakao, web, sampleScores: sample.scores });
   if (real) return real;
   return { ...sample, fallbackReason: "실데이터 조회에 실패해 샘플 점수로 대체했습니다.",
-           sources: [local, blog, kakao, shopping].filter(Boolean)
+           sources: [local, blog, kakao, web].filter(Boolean)
              .map(r => dataSources.sourceSummary(r)),
            checkedAt: new Date().toISOString() };
 }
@@ -976,14 +976,13 @@ const server = http.createServer(async (req,res)=>{
       if(!q) return sendJson(res,400,{error:"검색어를 입력하세요."});
       return sendJson(res,200,await dataSources.searchStores(q));
     }
-    if(p==="/api/shopping/search" && req.method==="GET"){
+    if(p==="/api/web/search" && req.method==="GET"){
       const q=str(url.searchParams.get("q"), 80);
       if(!q) return sendJson(res,400,{error:"검색어를 입력하세요."});
-      const r=await dataSources.searchShopping(q, 10);
+      const r=await dataSources.searchWeb(q, 10);
       return sendJson(res,200,{query:q,configured:r.configured,ok:r.ok,cached:!!r.cached,
         checkedAt:r.fetchedAt,total:r.ok?r.data.total:null,
-        priceRange:r.ok?r.data.priceRange:null,items:r.ok?r.data.items:[],
-        error:r.ok?null:r.error});
+        items:r.ok?r.data.items:[],error:r.ok?null:r.error});
     }
     if(p==="/api/rank-check" && (req.method==="POST" || req.method==="GET")){
       const body=req.method==="POST" ? await readBody(req) : {};

@@ -12,15 +12,19 @@ const jsonRes = (body, ok = true, status = 200) =>
   ({ ok, status, json: async () => body });
 
 function mockFetch(calls){
-  return async url => {
+  return async (url, opts) => {
     calls.push(String(url));
-    if (url.includes("/search/local.json")) return jsonRes({ total: 12, items: [
+    if (String(url).includes("naverapihub")) {
+      assert.equal(opts.headers["X-NCP-APIGW-API-KEY-ID"], "id");
+      assert.equal(opts.headers["X-NCP-APIGW-API-KEY"], "secret");
+    }
+    if (url.includes("/search/v1/local")) return jsonRes({ total: 12, items: [
       { title: "다른약국", category: "의료>약국", telephone: "02-111-1111",
         address: "서울 동대문구 제기동 1", roadAddress: "서울 동대문구 약령시로 1", link: "" },
       { title: "<b>경동약령상회</b>", category: "쇼핑>건강식품", telephone: "02-222-2222",
         address: "서울 동대문구 제기동 2", roadAddress: "서울 동대문구 약령시로 2", link: "https://example.com" },
     ]});
-    if (url.includes("/search/blog.json")){
+    if (url.includes("/search/v1/blog")){
       const d = new Date(); const ymd = d.toISOString().slice(0, 10).replace(/-/g, "");
       return jsonRes({ total: 340, items: [
         { title: "경동약령상회 후기", link: "https://blog.example/1", description: "좋아요",
@@ -29,9 +33,9 @@ function mockFetch(calls){
           bloggername: "블로거2", postdate: "20200101" },
       ]});
     }
-    if (url.includes("/search/shop.json")) return jsonRes({ total: 87, items: [
-      { title: "건대추 600g", lprice: "12000", hprice: "15000", mallName: "스토어A", brand: "" },
-      { title: "건대추 선물세트", lprice: "29000", hprice: "", mallName: "스토어B", brand: "" },
+    if (url.includes("/search/v1/webkr")) return jsonRes({ total: 87, items: [
+      { title: "건대추 600g", link: "https://example.com/1", description: "상품 소개" },
+      { title: "건대추 선물세트", link: "https://example.com/2", description: "" },
     ]});
     if (url.includes("dapi.kakao.com")) return jsonRes({ meta: { total_count: 3 }, documents: [
       { place_name: "경동약령상회", category_name: "음식점 > 건강식품", phone: "02-222-2222",
@@ -61,14 +65,14 @@ test("모의 응답으로 검색·순위·진단 실데이터 산정", async () 
   const rank = await ds.checkRank("경동시장 약재", "경동약령상회");
   assert.equal(rank.ok, true); assert.equal(rank.found, true); assert.equal(rank.rank, 2);
 
-  const [local, blog, kakao, shopping] = await Promise.all([
+  const [local, blog, kakao, web] = await Promise.all([
     ds.searchLocal("경동약령상회"), ds.searchBlog("경동약령상회"),
-    ds.searchKakao("경동약령상회"), ds.searchShopping("건대추")]);
-  assert.equal(shopping.data.priceRange.min, 12000);
+    ds.searchKakao("경동약령상회"), ds.searchWeb("건대추")]);
+  assert.equal(web.data.total, 87);
   const sampleScores = ["리뷰", "노출", "사진", "SNS", "채널 다양성"]
     .map(area => ({ area, score: 50 }));
   const diag = buildRealDiagnosis({ name: "경동약령상회", type: "소매·상점",
-    local, blog, kakao, shopping, sampleScores });
+    local, blog, kakao, web, sampleScores });
   assert.equal(diag.sample, false);
   assert.ok(diag.total > 0 && diag.total <= 100);
   assert.equal(diag.scores.find(s => s.area === "사진").basis, "추정");
@@ -102,6 +106,6 @@ test("잘못된 키(401)면 오류 폴백 + 상태 기록", async () => {
   const st = ds.status().sources.find(s => s.key === "naverBlog");
   assert.ok(st.lastFailureAt); assert.match(st.lastError, /Authentication failed/);
   const diag = buildRealDiagnosis({ name: "경동약령상회", type: "소매·상점",
-    local: r, blog: r, kakao: null, shopping: null, sampleScores: [] });
+    local: r, blog: r, kakao: null, web: null, sampleScores: [] });
   assert.equal(diag, null); // 전부 실패 → 호출 쪽 샘플 폴백
 });

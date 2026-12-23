@@ -1,5 +1,5 @@
 "use strict";
-/* 실제 데이터 소스 모듈 — 네이버 검색 API + 카카오 로컬 API
+/* 실제 데이터 소스 모듈 — NAVER API HUB 검색 API + 카카오 로컬 API
    키가 없으면 해당 소스는 비활성 상태로 두고, 호출 오류·타임아웃 시
    예외를 던지지 않고 { ok:false } 로 반환해 호출 쪽이 샘플 모드로 폴백하게 합니다.
    fetchImpl / now / cacheFile 을 주입할 수 있어 실제 키 없이 모의 응답으로 검증 가능합니다.
@@ -34,7 +34,7 @@ function createDataSources(env, options){
   const sources = {
     naverLocal:    { label: "네이버 지역검색", configured: !!(naverId && naverSecret) },
     naverBlog:     { label: "네이버 블로그 검색", configured: !!(naverId && naverSecret) },
-    naverShopping: { label: "네이버 쇼핑 검색", configured: !!(naverId && naverSecret) },
+    naverWeb:      { label: "네이버 웹문서 검색", configured: !!(naverId && naverSecret) },
     kakaoLocal:    { label: "카카오 로컬 장소검색", configured: !!kakaoKey },
   };
   for (const s of Object.values(sources))
@@ -101,7 +101,7 @@ function createDataSources(env, options){
       return { ...base, ok: false, error: src.lastError };
     }
   }
-  const naverHeaders = () => ({ "X-Naver-Client-Id": naverId, "X-Naver-Client-Secret": naverSecret });
+  const naverHeaders = () => ({ "X-NCP-APIGW-API-KEY-ID": naverId, "X-NCP-APIGW-API-KEY": naverSecret });
   const naverGet = url => fetchImpl(url, { headers: naverHeaders(),
     signal: AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined });
   const qs = params => new URLSearchParams(params).toString();
@@ -111,7 +111,7 @@ function createDataSources(env, options){
     const q = String(query || "").trim();
     const n = Math.min(5, Math.max(1, display || 5)); // 지역검색 display 최대 5
     return callSource("naverLocal", `naverLocal:${q}:${n}`,
-      () => naverGet("https://openapi.naver.com/v1/search/local.json?" +
+      () => naverGet("https://naverapihub.apigw.ntruss.com/search/v1/local?" +
                      qs({ query: q, display: n, sort: "random" })),
       body => ({
         total: Number(body.total) || 0,
@@ -129,7 +129,7 @@ function createDataSources(env, options){
     const q = String(query || "").trim();
     const n = Math.min(10, Math.max(1, display || 5));
     return callSource("naverBlog", `naverBlog:${q}:${n}`,
-      () => naverGet("https://openapi.naver.com/v1/search/blog.json?" +
+      () => naverGet("https://naverapihub.apigw.ntruss.com/search/v1/blog?" +
                      qs({ query: q, display: n, sort: "date" })),
       body => ({
         total: Number(body.total) || 0,
@@ -141,27 +141,21 @@ function createDataSources(env, options){
       }));
   }
 
-  /* ---------- 네이버 쇼핑 검색: 상품 수 / 가격대 (셀러용) ---------- */
-  function searchShopping(query, display){
+  /* ---------- 네이버 웹문서 검색: 웹 언급량 (셀러·브랜드용) ----------
+     쇼핑 검색 API는 2026-07-31 종료되어 웹문서(webkr) 언급량으로 대체합니다. */
+  function searchWeb(query, display){
     const q = String(query || "").trim();
     const n = Math.min(20, Math.max(1, display || 10));
-    return callSource("naverShopping", `naverShopping:${q}:${n}`,
-      () => naverGet("https://openapi.naver.com/v1/search/shop.json?" +
+    return callSource("naverWeb", `naverWeb:${q}:${n}`,
+      () => naverGet("https://naverapihub.apigw.ntruss.com/search/v1/webkr?" +
                      qs({ query: q, display: n, sort: "sim" })),
-      body => {
-        const items = (body.items || []).map(it => ({
-          title: stripHtml(it.title), link: it.link || "", image: it.image || "",
-          lprice: Number(it.lprice) || null, hprice: Number(it.hprice) || null,
-          mallName: stripHtml(it.mallName), brand: stripHtml(it.brand),
-          category: [it.category1, it.category2, it.category3].filter(Boolean).join(" > "),
-        }));
-        const prices = items.map(i => i.lprice).filter(p => p != null && p > 0);
-        return { total: Number(body.total) || 0, items,
-                 priceRange: prices.length
-                   ? { min: Math.min(...prices), max: Math.max(...prices),
-                       avg: Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) }
-                   : null };
-      });
+      body => ({
+        total: Number(body.total) || 0,
+        items: (body.items || []).map(it => ({
+          title: stripHtml(it.title), link: it.link || "",
+          description: stripHtml(it.description),
+        })),
+      }));
   }
 
   /* ---------- 카카오 로컬: 장소 교차 확인 ---------- */
@@ -240,18 +234,18 @@ function createDataSources(env, options){
              cacheTtlMs, sources: list };
   }
 
-  return { searchLocal, searchBlog, searchShopping, searchKakao,
+  return { searchLocal, searchBlog, searchWeb, searchKakao,
            searchStores, checkRank, status, sourceSummary };
 }
 
 /* ---------- 실데이터 기반 진단 점수 산정 ----------
-   입력: { name, type, candidate, local, blog, kakao, shopping, sampleScores }
-   local/blog/kakao/shopping 은 createDataSources 메서드의 반환값.
+   입력: { name, type, candidate, local, blog, kakao, web, sampleScores }
+   local/blog/kakao/web 은 createDataSources 메서드의 반환값.
    하나라도 실제 조회에 성공하면 sample:false, 전부 실패/비활성이면 null 반환(샘플 폴백).
    사진처럼 API로 확인할 수 없는 영역은 sampleScores를 추정값으로 쓰고 basis로 구분합니다. */
 function buildRealDiagnosis(input){
-  const { name, type, candidate, local, blog, kakao, shopping, sampleScores } = input;
-  const results = [local, blog, kakao, shopping].filter(Boolean);
+  const { name, type, candidate, local, blog, kakao, web, sampleScores } = input;
+  const results = [local, blog, kakao, web].filter(Boolean);
   const okResults = results.filter(r => r.ok);
   if (!okResults.length) return null;
 
@@ -274,7 +268,7 @@ function buildRealDiagnosis(input){
         return Date.now() - d.getTime() <= 90 * 24 * 60 * 60 * 1000;
       }).length
     : null;
-  const shopTotal = shopping && shopping.ok ? shopping.data.total : null;
+  const webTotal = web && web.ok ? web.data.total : null;
 
   const sampleOf = area => {
     const s = (sampleScores || []).find(x => x.area === area);
@@ -309,12 +303,12 @@ function buildRealDiagnosis(input){
   const snsScore = recentPosts != null
     ? clampScore(25 + recentPosts * 11 + Math.log10((blogTotal || 0) + 1) * 8)
     : sampleOf("SNS");
-  /* 채널 다양성: 확인된 채널 수 (네이버 플레이스/블로그/카카오/쇼핑) */
+  /* 채널 다양성: 확인된 채널 수 (네이버 플레이스/블로그/카카오/웹문서) */
   const channels = [];
   if (localRank >= 0) channels.push("네이버 플레이스");
   if (blogTotal > 0) channels.push("블로그");
   if (kakaoRank >= 0) channels.push("카카오맵");
-  if (shopTotal > 0) channels.push("네이버 쇼핑");
+  if (webTotal > 0) channels.push("웹문서");
   const channelScore = clampScore(20 + channels.length * 19);
 
   const scores = [
@@ -350,8 +344,7 @@ function buildRealDiagnosis(input){
     summary: !r.ok ? (r.disabled ? "키 미설정으로 조회 안 함" : "조회 실패 — " + (r.error || ""))
       : r.source === "naverLocal" ? `지역검색 결과 ${r.data.total.toLocaleString("ko-KR")}건 중 상위 ${r.data.items.length}건 확인`
       : r.source === "naverBlog" ? `블로그 언급 ${r.data.total.toLocaleString("ko-KR")}건`
-      : r.source === "naverShopping" ? `쇼핑 상품 ${r.data.total.toLocaleString("ko-KR")}건` +
-          (r.data.priceRange ? `, 가격대 ${r.data.priceRange.min.toLocaleString("ko-KR")}~${r.data.priceRange.max.toLocaleString("ko-KR")}원` : "")
+      : r.source === "naverWeb" ? `웹문서 언급 ${r.data.total.toLocaleString("ko-KR")}건`
       : `카카오 장소 ${r.data.total.toLocaleString("ko-KR")}건 중 상위 ${r.data.items.length}건 확인`,
   }));
 
@@ -360,8 +353,7 @@ function buildRealDiagnosis(input){
            store, channels,
            blog: blog && blog.ok ? { total: blogTotal, recentPosts,
                                      recent: blog.data.items.slice(0, 3) } : null,
-           shopping: shopping && shopping.ok
-             ? { total: shopTotal, priceRange: shopping.data.priceRange } : null,
+           web: web && web.ok ? { total: webTotal } : null,
            sources: sourceRows, checkedAt: new Date().toISOString(),
            note: "네이버·카카오 공개 API 조회 결과를 반영한 점수입니다. 사진 등 일부 영역은 추정값이며, 영역별 근거를 함께 표시했습니다." };
 }
