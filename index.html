@@ -92,13 +92,24 @@
     <!-- 매장 진단 -->
     <section class="view" id="view-diagnosis">
       <h2>매장 진단</h2>
-      <p class="view-sub">매장명을 입력하면 샘플 진단 리포트를 보여드려요.</p>
+      <p class="view-sub" id="diagSub">매장명을 입력하면 진단 리포트를 보여드려요.</p>
       <form class="diag-form" id="diagForm">
         <input id="diagName" type="text" placeholder="매장명을 입력하세요 (예: 경동약령상회)" required>
         <select id="diagType"><option>음식점·카페</option><option>소매·상점</option><option>미용·뷰티</option><option>학원·교육</option><option>기타</option></select>
+        <button class="btn" type="button" id="diagSearchBtn">매장 검색</button>
         <button class="btn primary" type="submit">진단하기</button>
       </form>
+      <div id="diagCandidates"></div>
       <div id="diagResult"></div>
+
+      <h2 class="diag-rank-title">플레이스 순위 조회</h2>
+      <p class="view-sub">키워드로 검색했을 때 내 매장이 네이버 지역검색 상위 5개 중 몇 위에 노출되는지 확인해요.</p>
+      <form class="diag-form" id="rankForm">
+        <input id="rankKeyword" type="text" placeholder="키워드 (예: 경동시장 약재)" required>
+        <input id="rankStore" type="text" placeholder="매장명" required>
+        <button class="btn primary" type="submit">순위 확인</button>
+      </form>
+      <div id="rankResult"></div>
     </section>
 
     <!-- 방송·PPL 섭외 -->

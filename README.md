@@ -13,7 +13,16 @@ AI 마케팅 에이전트 웹앱입니다. 기존 서비스의 **구조와 기�
   - Gemini API 키가 있으면 대화 히스토리+카탈로그를 컨텍스트로 응답을 다듬고, 타임아웃·오류 시 규칙 엔진 폴백
 - 전체 서비스 카탈로그: 검색 + 사업 유형/카테고리 필터 (6개 카테고리, 24개 서비스)
 - 가격표: 공개가(정가 취소선+할인가, 부가세 포함) / 견적형 / 무료 구분
-- 매장 진단: 입력 기반 결정적 점수 산출 (같은 매장은 항상 같은 점수), 샘플 데이터임을 화면에 명시
+- 매장 진단 실데이터 연동 (`data-sources.js`):
+  - 네이버 지역검색(매장 검색·플레이스 등록 여부), 블로그 검색(언급 수·최근 글),
+    쇼핑 검색(상품 수·가격대, 셀러용), 카카오 로컬(장소 교차 확인)
+  - 키가 있으면 조회 결과를 점수에 반영하고 영역별 근거(실데이터/추정)와
+    데이터 출처·조회 시각을 리포트에 표시. 키가 없거나 조회 실패 시 샘플 점수로
+    폴백하고 화면에 샘플임을 명시
+  - 진단 화면 매장 검색: 실제 검색 후보 목록에서 선택하면 바로 진단
+  - 플레이스 순위 조회: 키워드+매장명으로 네이버 지역검색 상위 5개 노출 순위 확인
+  - 같은 조회는 1시간 캐시(`data/cache.json`)해 API 호출 절약
+  - 관리자 대시보드에 데이터 소스 연결 상태(키 설정, 호출/캐시, 최근 성공·실패) 표시
 - 방송·PPL 섭외: 매체 필터, 단가 범위, 추천 신청 → 서버에 리드 저장
 - 플로팅 상담 패널 (메인 대화와 맥락 공유), 반응형
 - 관리자 페이지(`/admin`): 대시보드 통계, 상담 신청 상태 관리, 채팅 대화 기록 조회, 서비스·가격표·매체 CRUD
@@ -61,6 +70,36 @@ ADMIN_PASSWORD=강한비밀번호 node server.js
 - 매장 진단 실행은 `data/diagnoses.json`에, 채팅 대화는 `data/conversations.json`에 기록됩니다. 리드와 함께 `.gitignore`에 포함되어 있습니다.
 - 대화 기록 탭에서 세션별 대화 내용과 추천·진단·견적 카드를 확인할 수 있습니다.
 
+## 실제 데이터 연동 (매장 진단·순위 조회)
+
+기본 상태에서는 API 키가 없어 매장 진단이 **샘플 모드**(입력 기반 결정적 점수)로
+동작하고 화면에도 샘플임이 표시됩니다. 아래 키를 설정하면 실데이터 모드로 바뀝니다.
+
+### 네이버 검색 API 키 발급
+
+1. [네이버 개발자센터](https://developers.naver.com)에 로그인 → **Application > 애플리케이션 등록**
+2. 사용 API에서 **검색**을 선택하고, 웹 서비스 URL에 배포 주소(로컬은 `http://localhost:3000`) 입력
+3. 발급된 **Client ID / Client Secret**을 환경변수로 설정
+
+### 카카오 로컬 API 키 발급 (선택)
+
+1. [카카오 디벨로퍼스](https://developers.kakao.com)에 로그인 → **내 애플리케이션 > 애플리케이션 추가**
+2. 앱 키 중 **REST API 키**를 환경변수로 설정
+
+```bash
+NAVER_CLIENT_ID=발급받은ID NAVER_CLIENT_SECRET=발급받은Secret \
+KAKAO_REST_API_KEY=REST_API_키 node server.js
+```
+
+- 점수 산정: 노출(지역검색 순위+카카오 교차 확인), 리뷰(블로그 언급량 대리 지표),
+  SNS(최근 90일 블로그 글), 채널 다양성(확인된 채널 수)은 실데이터 기반이고,
+  사진처럼 공개 API로 확인할 수 없는 영역은 추정값으로 표시됩니다.
+- 일부 소스만 실패하면 나머지로 진단하고 리포트에 출처별 성공/실패를 남깁니다.
+  전부 실패하면 샘플 점수로 폴백합니다.
+- 같은 매장/키워드 조회는 `DATA_CACHE_TTL_MS`(기본 1시간) 동안
+  `data/cache.json` 캐시를 재사용합니다. 캐시 파일은 `.gitignore`에 포함되어 있습니다.
+- 실제 키 없이 검증하려면 `npm test` — 모의 응답으로 검색·순위·진단·캐시·오류 폴백을 확인합니다.
+
 ## 회원·주문·결제
 
 사이드바의 로그인 버튼으로 가입/로그인합니다. 가격표와 서비스 카드의 **주문하기**로
@@ -92,7 +131,11 @@ TOSS_CLIENT_KEY=live_ck_... TOSS_SECRET_KEY=live_sk_... node server.js
 | GET | `/api/services?q=&biz=&category=` | 서비스 카탈로그 검색/필터 (`biz`: offline·online·startup) |
 | GET | `/api/prices?category=` | 가격표 조회 |
 | GET | `/api/media?type=` | 방송·PPL 매체 조회 (`type`: 방송·라디오·연예인·인플루언서) |
-| POST | `/api/diagnosis` (`/api/diagnose` 별칭) | 매장 진단 `{name, type}` → 점수 리포트, 실행 기록 저장 |
+| POST | `/api/diagnosis` (`/api/diagnose` 별칭) | 매장 진단 `{name, type, biz, candidate}` → 점수 리포트(실데이터/샘플 구분·출처 포함), 실행 기록 저장 |
+| GET | `/api/data-sources` | 실데이터 연결 여부 (`mode`: live/sample, 키 자체는 노출 안 함) |
+| GET | `/api/stores/search?q=` | 매장 후보 검색 (네이버 지역검색 + 카카오 로컬, 중복 제거) |
+| GET | `/api/shopping/search?q=` | 네이버 쇼핑 상품 수·가격대 (셀러용) |
+| POST/GET | `/api/rank-check` | 플레이스 순위 조회 `{keyword, storeName}` → 상위 5개 노출 순위 |
 | POST | `/api/leads` | 상담/섭외 신청 접수 → `data/leads.json`에 저장 |
 | POST | `/api/chat/session` | 새 대화 세션 생성 `{biz}` → `{sessionId, slots, messages}` |
 | GET | `/api/chat/history?sessionId=` | 세션 대화 히스토리 복원 |
@@ -143,6 +186,10 @@ TOSS_CLIENT_KEY=live_ck_... TOSS_SECRET_KEY=live_sk_... node server.js
 | `SESSION_SECRET` | (서버 시작마다 무작위) | 세션 쿠키 서명 키. 고정하면 재시작 후에도 로그인 유지 |
 | `TOSS_CLIENT_KEY` | (없음) | 토스페이먼츠 클라이언트 키 (프론트 결제위젯용) |
 | `TOSS_SECRET_KEY` | (없음 → 테스트 결제 모드) | 토스페이먼츠 시크릿 키 (서버 승인용). 설정 시 실제 결제 |
+| `NAVER_CLIENT_ID` / `NAVER_CLIENT_SECRET` | (없음 → 샘플 모드) | 네이버 검색 API 키 (지역·블로그·쇼핑). 둘 다 설정해야 활성화 |
+| `KAKAO_REST_API_KEY` | (없음) | 카카오 로컬 장소검색 REST API 키 (선택, 교차 확인용) |
+| `DATA_CACHE_TTL_MS` | `3600000` | 실데이터 조회 캐시 유지 시간 |
+| `DATA_API_TIMEOUT_MS` | `5000` | 실데이터 API 호출 타임아웃 |
 
 ## 배포
 

@@ -137,10 +137,10 @@ function cardHtml(card){
     return `<div class="chat-card"><div class="chat-card-title">🔎 ${esc(card.name)} 진단 리포트</div>
       <div class="score-head"><div class="score-num">${card.total}</div>
       <div><div class="grade">${card.grade}등급</div><div>종합 점수 (100점 만점)</div></div></div>`+
-      card.scores.map(s=>`<div class="bar-row"><span>${esc(s.area)}</span><div class="bar"><i style="width:${s.score}%"></i></div><strong>${s.score}</strong></div>`).join("")+
+      card.scores.map(s=>`<div class="bar-row"><span>${esc(s.area)}${s.basis?` <small class="basis">${esc(s.basis)}</small>`:""}</span><div class="bar"><i style="width:${s.score}%"></i></div><strong>${s.score}</strong></div>`).join("")+
       (card.weak.length?`<p>약점 영역: ${card.weak.map(w=>`<span class="weak">${esc(w)}</span>`).join("")}</p>`:"")+
-      `<div class="comment">${esc(card.comment)}</div>
-      <p class="sample-note">⚠️ 입력값으로 생성한 샘플 점수이며 실제 매장 데이터가 아닙니다.</p></div>`;
+      `<div class="comment">${esc(card.comment)}</div>`+
+      diagNoteHtml(card)+`</div>`;
   }
   if(card.type==="quote"){
     return `<div class="chat-card"><div class="chat-card-title">💰 예상 견적${card.budgetAmount!=null?` (예산 ${won(card.budgetAmount)})`:""}</div>`+
@@ -316,24 +316,107 @@ function localDiagnosis(name,type){
   const total=Math.round(scores.reduce((s,x)=>s+x.score,0)/scores.length);
   const grade=total>=85?"A":total>=70?"B":total>=55?"C":total>=40?"D":"E";
   const weak=scores.filter(s=>s.score<55).map(s=>s.area);
-  return {name,type,total,grade,scores,weak,
+  return {name,type,total,grade,scores,weak,sample:true,
     comment:`'${name}'의 강점은 ${scores.reduce((a,b)=>a.score>b.score?a:b).area} 영역이에요. ${weak.length?weak.join(", ")+" 영역부터 보완하면 전체 점수가 빠르게 오를 수 있어요.":"전 영역이 고르게 갖춰져 있어요. 광고 테스트로 노출을 넓혀보세요."}`};
 }
-$("#diagForm").onsubmit=async e=>{
+let diagCandidates=[], diagSelected=null, dataMode="sample";
+function diagNoteHtml(d){
+  if(d.sample)
+    return `<p class="sample-note">⚠️ ${esc(d.fallbackReason||"입력값으로 생성한 샘플 점수이며 실제 매장 데이터가 아닙니다.")}</p>`;
+  const when=d.checkedAt?new Date(d.checkedAt).toLocaleString("ko-KR"):"";
+  const src=(d.sources||[]).map(x=>`<li>${x.ok?"✅":"⚠️"} ${esc(x.label)}${x.cached?" (캐시)":""} — ${esc(x.summary||x.error||"")}</li>`).join("");
+  return `<div class="source-note"><strong>데이터 출처</strong> · 조회 ${esc(when)}<ul>${src}</ul>
+    <p>${esc(d.note||"")}</p></div>`;
+}
+function diagReportHtml(d){
+  return `<div class="report">
+    <div class="score-head"><div class="score-num">${d.total}</div>
+      <div><div class="grade">${esc(d.name)} · ${d.grade}등급</div><div>${esc(d.type)} 종합 점수 (100점 만점)${d.sample?" · 샘플":" · 실데이터 기반"}</div></div></div>
+    ${d.store?`<p class="store-info">📍 ${esc(d.store.name)} ${d.store.category?`· ${esc(d.store.category)}`:""}<br>${esc(d.store.roadAddress||d.store.address||"")}${d.store.telephone?` · ${esc(d.store.telephone)}`:""}</p>`:""}
+    ${d.scores.map(s=>`<div class="bar-row"><span>${esc(s.area)}${s.basis?` <small class="basis">${esc(s.basis)}</small>`:""}</span><div class="bar"><i style="width:${s.score}%"></i></div><strong>${s.score}</strong></div>
+      ${s.detail?`<p class="score-detail">${esc(s.detail)}</p>`:""}`).join("")}
+    ${d.weak.length?`<p>약점 영역: ${d.weak.map(w=>`<span class="weak">${esc(w)}</span>`).join("")}</p>`:""}
+    ${d.blog&&d.blog.recent&&d.blog.recent.length?`<div class="comment">최근 블로그 언급<ul>${d.blog.recent.map(p=>`<li>${esc(p.title)} <span class="basis">${esc(p.postDate)}</span></li>`).join("")}</ul></div>`:""}
+    <div class="comment">🧭 나침 코멘트<br>${esc(d.comment)}</div>
+    ${diagNoteHtml(d)}</div>`;
+}
+async function runDiagnosis(name,type,candidate){
+  $("#diagResult").innerHTML=`<p class="empty">진단 중이에요…</p>`;
+  let d;
+  try{ d=await api("/api/diagnosis",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({name,type,biz,candidate:candidate||undefined})}); }
+  catch(err){ d=localDiagnosis(name,type); }
+  $("#diagResult").innerHTML=diagReportHtml(d);
+}
+$("#diagSearchBtn").onclick=async()=>{
+  const q=$("#diagName").value.trim();
+  if(!q){ $("#diagCandidates").innerHTML=`<p class="empty">매장명을 먼저 입력하세요.</p>`; return; }
+  $("#diagCandidates").innerHTML=`<p class="empty">매장 검색 중이에요…</p>`;
+  try{
+    const r=await api("/api/stores/search?q="+encodeURIComponent(q));
+    diagCandidates=r.candidates||[]; diagSelected=null;
+    if(!r.configured){
+      $("#diagCandidates").innerHTML=`<p class="sample-note">실데이터 API 키가 연결되지 않아 매장 검색을 쓸 수 없어요. 매장명을 직접 입력해 샘플 진단을 실행하세요.</p>`;
+      return;
+    }
+    if(!diagCandidates.length){
+      $("#diagCandidates").innerHTML=`<p class="empty">'${esc(q)}' 검색 결과가 없어요. 플레이스에 등록되지 않았거나 이름이 다를 수 있어요. 그대로 진단하기를 눌러보세요.</p>`;
+      return;
+    }
+    $("#diagCandidates").innerHTML=`<p class="view-sub">검색 후보 ${diagCandidates.length}곳 — 선택하면 바로 진단해요.</p>`+
+      diagCandidates.map((c,i)=>`<button class="candidate" data-candidate="${i}">
+        <strong>${esc(c.name)}</strong> <span class="badge">${c.source==="kakao"?"카카오맵":"네이버"}</span>
+        <span>${esc(c.category||"")}</span><small>${esc(c.roadAddress||c.address||"")}${c.telephone?" · "+esc(c.telephone):""}</small>
+      </button>`).join("");
+    document.querySelectorAll("[data-candidate]").forEach(b=>b.onclick=()=>{
+      diagSelected=diagCandidates[Number(b.dataset.candidate)];
+      $("#diagName").value=diagSelected.name;
+      document.querySelectorAll("[data-candidate]").forEach(x=>x.classList.toggle("active",x===b));
+      runDiagnosis(diagSelected.name,$("#diagType").value,diagSelected);
+    });
+  }catch(err){
+    $("#diagCandidates").innerHTML=`<p class="empty">매장 검색에 실패했어요: ${esc(err.message)}</p>`;
+  }
+};
+$("#diagForm").onsubmit=e=>{
   e.preventDefault();
   const name=$("#diagName").value.trim(), type=$("#diagType").value;
   if(!name) return;
-  let d;
-  try{ d=await api("/api/diagnosis",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,type})}); }
-  catch(err){ d=localDiagnosis(name,type); }
-  $("#diagResult").innerHTML=`<div class="report">
-    <div class="score-head"><div class="score-num">${d.total}</div>
-      <div><div class="grade">${esc(d.name)} · ${d.grade}등급</div><div>${esc(d.type)} 종합 점수 (100점 만점)</div></div></div>
-    ${d.scores.map(s=>`<div class="bar-row"><span>${esc(s.area)}</span><div class="bar"><i style="width:${s.score}%"></i></div><strong>${s.score}</strong></div>`).join("")}
-    ${d.weak.length?`<p>약점 영역: ${d.weak.map(w=>`<span class="weak">${esc(w)}</span>`).join("")}</p>`:""}
-    <div class="comment">🧭 나침 코멘트<br>${esc(d.comment)}</div>
-    <p class="sample-note">⚠️ 이 리포트는 입력값으로 생성한 샘플 점수이며 실제 매장 데이터가 아닙니다.</p></div>`;
+  runDiagnosis(name,type,diagSelected&&diagSelected.name===name?diagSelected:null);
 };
+$("#rankForm").onsubmit=async e=>{
+  e.preventDefault();
+  const keyword=$("#rankKeyword").value.trim(), storeName=$("#rankStore").value.trim();
+  if(!keyword||!storeName) return;
+  $("#rankResult").innerHTML=`<p class="empty">순위 확인 중이에요…</p>`;
+  try{
+    const r=await api("/api/rank-check",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({keyword,storeName})});
+    if(!r.ok){
+      $("#rankResult").innerHTML=`<p class="sample-note">⚠️ ${esc(r.error||"순위를 확인할 수 없어요.")}</p>`;
+      return;
+    }
+    $("#rankResult").innerHTML=`<div class="report">
+      <div class="grade">${r.found?`'${esc(keyword)}' 상위 5개 중 ${r.rank}위 노출`:`'${esc(keyword)}' 상위 5개에 미노출`}</div>
+      <p>${esc(r.note||"")}</p>
+      <ol class="rank-list">${r.results.map(x=>`<li class="${r.matched&&x.rank===r.rank?"mine":""}">
+        <strong>${esc(x.name)}</strong> <span>${esc(x.category||"")}</span>
+        <small>${esc(x.roadAddress||x.address||"")}</small></li>`).join("")}</ol>
+      <p class="basis">네이버 지역검색 기준 · 조회 ${new Date(r.checkedAt).toLocaleString("ko-KR")} · 전체 결과 ${Number(r.total||0).toLocaleString("ko-KR")}건 중 상위 5개</p>
+    </div>`;
+  }catch(err){
+    $("#rankResult").innerHTML=`<p class="sample-note">⚠️ 순위 조회에 실패했어요: ${esc(err.message)}</p>`;
+  }
+};
+async function initDataMode(){
+  try{
+    const d=await api("/api/data-sources");
+    dataMode=d.mode;
+    $("#diagSub").textContent=d.mode==="live"
+      ? "네이버·카카오 실데이터로 진단해요. 매장 검색으로 후보를 골라보세요."
+      : "실데이터 API 키가 연결되지 않아 샘플 점수로 진단해요. 키를 연결하면 실제 데이터로 바뀝니다.";
+  }catch(e){ /* 서버 없음 — 샘플 모드 유지 */ }
+}
 
 /* ---------- 방송·PPL 섭외 ---------- */
 function renderCastingFilters(){
@@ -663,7 +746,7 @@ async function renderMypage(){
   try{ media=(await api("/api/media")).media; }catch(e){}
   renderCatalogFilters(); renderPricingFilters(); renderCastingFilters();
   loadCatalog(); loadPricing(); loadCasting();
-  renderCartCount(); refreshMe();
+  renderCartCount(); refreshMe(); initDataMode();
   try{ paymentConfig=await api("/api/payments/config"); }catch(e){}
   handlePaymentReturn();
 })();

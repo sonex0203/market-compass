@@ -7,3 +7,4 @@ data/conversations.json
 data/users.json
 data/orders.json
 data/points.json
+data/cache.json

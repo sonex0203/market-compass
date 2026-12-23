@@ -9,6 +9,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { URL } = require("url");
 const { createPaymentGateway } = require("./payment");
+const { createDataSources, buildRealDiagnosis } = require("./data-sources");
 
 const ROOT = __dirname;
 const PORT = process.env.PORT || 3000;
@@ -24,6 +25,8 @@ const ORDER_STATUSES = ["주문접수", "결제대기", "결제완료", "진행�
 const SIGNUP_POINT = 1000;
 const POINT_EARN_RATE = 0.01; // 결제액 1% 적립
 const paymentGateway = createPaymentGateway(process.env);
+const dataSources = createDataSources(process.env,
+  { cacheFile: path.join(ROOT, "data", "cache.json") });
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const LEAD_STATUSES = ["신규", "상담중", "완료", "보류"];
 
@@ -213,7 +216,7 @@ const publicOrder = o => o; // 주문에는 민감정보 없음 (결제 키는 p
 
 /* ---------- 매장 진단: 입력 기반 결정적 점수 ---------- */
 function hashCode(s){ let h=2166136261; for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619);} return h>>>0; }
-function diagnose(name, type){
+function diagnoseSample(name, type){
   const areas=["리뷰","노출","사진","SNS","채널 다양성"];
   const scores=areas.map(a=>({area:a, score:35+(hashCode(name+"|"+type+"|"+a)%61)}));
   const total=Math.round(scores.reduce((s,x)=>s+x.score,0)/scores.length);
@@ -232,6 +235,28 @@ function recordDiagnosis(result){
              name: result.name, type: result.type, total: result.total, grade: result.grade,
              at: new Date().toISOString() });
   writeJsonAtomic(DATA_FILES.diagnoses, arr.slice(-1000));
+}
+
+/* 실데이터 진단: 키가 있으면 네이버·카카오 조회 결과를 반영하고,
+   전부 실패/미설정이면 샘플 점수로 폴백합니다 (sample:true + 사유 표시). */
+async function diagnoseSmart(name, type, opts){
+  opts = opts || {};
+  const sample = diagnoseSample(name, type);
+  if (!dataSources.status().anyConfigured) return sample;
+  const wantShopping = opts.biz === "online" || /쇼핑|셀러|스토어/.test(type || "");
+  const [local, blog, kakao, shopping] = await Promise.all([
+    dataSources.searchLocal(name, 5),
+    dataSources.searchBlog(name, 5),
+    dataSources.searchKakao(name, 5),
+    wantShopping ? dataSources.searchShopping(name, 10) : Promise.resolve(null),
+  ]);
+  const real = buildRealDiagnosis({ name, type, candidate: opts.candidate || null,
+    local, blog, kakao, shopping, sampleScores: sample.scores });
+  if (real) return real;
+  return { ...sample, fallbackReason: "실데이터 조회에 실패해 샘플 점수로 대체했습니다.",
+           sources: [local, blog, kakao, shopping].filter(Boolean)
+             .map(r => dataSources.sourceSummary(r)),
+           checkedAt: new Date().toISOString() };
 }
 
 /* ---------- 대화 세션 저장소 (메모리 + 파일 기록) ---------- */
@@ -371,7 +396,7 @@ const QUICK = {
 };
 
 /* ---------- 채팅 규칙 엔진 (단계 흐름 + 카드) ---------- */
-function chatReply(conv, message){
+async function chatReply(conv, message){
   const t = String(message || "").trim();
   const slots = conv.slots;
   const biz = conv.biz;
@@ -387,14 +412,14 @@ function chatReply(conv, message){
     if (slots.budgetAmount != null) cards.push(buildQuote(recs, slots.budgetAmount));
     return out(intro, "recommend", cards, QUICK.afterRecommend);
   };
-  const runDiagnosis = name => {
+  const runDiagnosis = async name => {
     const type = slots.diagType || (biz === "offline" ? "소매·상점" : "기타");
-    const result = diagnose(name, type);
+    const result = await diagnoseSmart(name, type, { biz });
     try { recordDiagnosis(result); } catch(e) {}
     slots.name = name;
     const recs = recommendServices({ biz, goal: slots.goal, budgetAmount: slots.budgetAmount,
                                      text: "", weakAreas: result.weak, limit: 3 });
-    return out(`'${name}' 샘플 진단 결과예요. 종합 ${result.total}점(${result.grade}등급)` +
+    return out(`'${name}' ${result.sample ? "샘플 " : ""}진단 결과예요. 종합 ${result.total}점(${result.grade}등급)` +
       (result.weak.length ? `, 약점은 ${result.weak.join(", ")} 영역이에요.` : "으로 전 영역이 고른 편이에요.") +
       " 약점을 보완할 서비스도 함께 골라봤어요.",
       "recommend",
@@ -441,13 +466,13 @@ function chatReply(conv, message){
     const m = t.match(/^(.{2,30}?)(?:\s*(?:매장|가게|브랜드))?\s*(?:을|를)?\s*진단/);
     const extracted = m && !/^(우리|내|매장|가게|상품|순위)/.test(m[1].trim()) ? m[1].trim() : "";
     const name = extracted || slots.name;
-    if (name) return runDiagnosis(name);
+    if (name) return await runDiagnosis(name);
     slots.pending = "diagnosis";
     return out("진단할 매장명(또는 브랜드명)을 알려주세요.", "diag_name", [], []);
   }
   if (slots.stage === "diag_name"){
     slots.pending = "";
-    return runDiagnosis(t);
+    return await runDiagnosis(t);
   }
   /* 가격·견적 의도 */
   if (/가격|비용|견적|얼마/.test(t)){
@@ -511,7 +536,7 @@ async function geminiPolish(conv, message, ruled){
   }).join("\n");
   const cardSummary = (ruled.cards || []).map(c =>
     c.type === "recommendations" ? "추천 카드: " + c.items.map(i => `${i.title}(${i.priceLabel}, 이유: ${i.reason})`).join(", ")
-    : c.type === "diagnosis" ? `진단 카드: ${c.name} ${c.total}점 ${c.grade}등급, 약점 ${c.weak.join(",") || "없음"}`
+    : c.type === "diagnosis" ? `진단 카드: ${c.name} ${c.total}점 ${c.grade}등급, 약점 ${c.weak.join(",") || "없음"}${c.sample ? " (샘플 점수)" : " (실데이터 기반)"}`
     : c.type === "quote" ? `견적 카드: ${c.rangeLabel}` : "").filter(Boolean).join("\n");
   const system = "당신은 '마켓나침반'의 마케팅 에이전트 '나침'입니다. 한국어로 짧고 실용적으로 답하세요.\n" +
     "사업 유형: " + (BIZ_LABELS[conv.biz] || conv.biz) + "\n수집된 정보: " + JSON.stringify(conv.slots) +
@@ -617,6 +642,7 @@ async function handleAdmin(req, res, url, p){
                   [st, orders.filter(o => o.status === st).length])),
                 salesTotal: paidOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0),
                 recent: orders.slice(-5).reverse() },
+      dataSources: dataSources.status(),
       diagnoses: { total: diagnoses.length,
                    avgScore: diagnoses.length
                      ? Math.round(diagnoses.reduce((s, d) => s + (d.total || 0), 0) / diagnoses.length)
@@ -731,7 +757,8 @@ const server = http.createServer(async (req,res)=>{
   const p = url.pathname;
   try{
     if(p.startsWith("/api/admin/")) return await handleAdmin(req, res, url, p);
-    if(p==="/api/health") return sendJson(res,200,{ok:true,gemini:!!GEMINI_API_KEY,paymentMode:paymentGateway.mode});
+    if(p==="/api/health") return sendJson(res,200,{ok:true,gemini:!!GEMINI_API_KEY,paymentMode:paymentGateway.mode,
+      dataMode:dataSources.status().anyConfigured?"live":"sample"});
 
     /* ----- 회원 ----- */
     if(p==="/api/auth/signup" && req.method==="POST"){
@@ -938,11 +965,45 @@ const server = http.createServer(async (req,res)=>{
       const type=url.searchParams.get("type");
       return sendJson(res,200,{media: media.filter(x=>!type||x.type===type)});
     }
+    if(p==="/api/data-sources" && req.method==="GET"){
+      const st=dataSources.status();
+      return sendJson(res,200,{anyConfigured:st.anyConfigured,
+        naverConfigured:st.naverConfigured,kakaoConfigured:st.kakaoConfigured,
+        mode:st.anyConfigured?"live":"sample"});
+    }
+    if(p==="/api/stores/search" && req.method==="GET"){
+      const q=str(url.searchParams.get("q"), 80);
+      if(!q) return sendJson(res,400,{error:"검색어를 입력하세요."});
+      return sendJson(res,200,await dataSources.searchStores(q));
+    }
+    if(p==="/api/shopping/search" && req.method==="GET"){
+      const q=str(url.searchParams.get("q"), 80);
+      if(!q) return sendJson(res,400,{error:"검색어를 입력하세요."});
+      const r=await dataSources.searchShopping(q, 10);
+      return sendJson(res,200,{query:q,configured:r.configured,ok:r.ok,cached:!!r.cached,
+        checkedAt:r.fetchedAt,total:r.ok?r.data.total:null,
+        priceRange:r.ok?r.data.priceRange:null,items:r.ok?r.data.items:[],
+        error:r.ok?null:r.error});
+    }
+    if(p==="/api/rank-check" && (req.method==="POST" || req.method==="GET")){
+      const body=req.method==="POST" ? await readBody(req) : {};
+      const keyword=str(body.keyword || url.searchParams.get("keyword"), 80);
+      const storeName=str(body.storeName || url.searchParams.get("storeName"), 80);
+      if(!keyword || !storeName)
+        return sendJson(res,400,{error:"키워드와 매장명을 모두 입력하세요."});
+      return sendJson(res,200,await dataSources.checkRank(keyword, storeName));
+    }
     if((p==="/api/diagnosis" || p==="/api/diagnose") && req.method==="POST"){
       const body=await readBody(req);
       const name=str(body.name, 80), type=str(body.type, 40) || "기타";
       if(!name) return sendJson(res,400,{error:"매장명을 입력하세요."});
-      const result = diagnose(name, type);
+      const candidate=(body.candidate && typeof body.candidate==="object")
+        ? { source:str(body.candidate.source,20), name:str(body.candidate.name,80),
+            category:str(body.candidate.category,80), telephone:str(body.candidate.telephone,40),
+            address:str(body.candidate.address,200), roadAddress:str(body.candidate.roadAddress,200),
+            link:str(body.candidate.link,300) } : null;
+      const result = await diagnoseSmart(name, type,
+        { biz:["offline","online","startup"].includes(body.biz)?body.biz:null, candidate });
       try { recordDiagnosis(result); } catch(e) { /* 기록 실패해도 결과는 반환 */ }
       return sendJson(res,200,result);
     }
@@ -977,7 +1038,7 @@ const server = http.createServer(async (req,res)=>{
       if(!message) return sendJson(res,400,{error:"메시지가 비어 있습니다."});
       const conv=getConversation(body.sessionId, body.biz);
       if(body.biz && BIZ_LABELS[body.biz]) conv.biz=body.biz;
-      const ruled=chatReply(conv, message);
+      const ruled=await chatReply(conv, message);
       let reply=ruled.reply, engine="rule";
       if(GEMINI_API_KEY){
         try{ reply=await geminiPolish(conv, message, ruled); engine="gemini"; }
@@ -1009,6 +1070,10 @@ server.listen(PORT,()=>{
   console.log(`마켓나침반 실행 중: http://localhost:${PORT} (Gemini ${GEMINI_API_KEY?"연결됨":"미연결-규칙 기반"})`);
   console.log(`관리자 페이지: http://localhost:${PORT}/admin`);
   console.log(`결제 모드: ${paymentGateway.mode === "toss" ? "토스페이먼츠" : "테스트(모의 승인)"}`);
+  const ds=dataSources.status();
+  console.log(`실데이터: ${ds.anyConfigured
+    ? "연결됨 (네이버 " + (ds.naverConfigured?"O":"X") + " / 카카오 " + (ds.kakaoConfigured?"O":"X") + ")"
+    : "미연결 — 매장 진단은 샘플 모드로 동작합니다"}`);
   if(!ADMIN_PASSWORD)
     console.warn("⚠️  ADMIN_PASSWORD 환경변수가 없어 개발용 기본 비밀번호(admin1234)를 사용 중입니다. 배포 전 반드시 설정하세요.");
 });

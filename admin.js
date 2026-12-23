@@ -61,6 +61,16 @@ async function loadDashboard(){
   ];
   $("#statCards").innerHTML = cards.map(([n, label]) =>
     `<div class="card"><div class="num">${n}</div><div class="label">${esc(label)}</div></div>`).join("");
+  const ds = s.dataSources;
+  $("#dataSources").innerHTML = ds ? `<table><thead><tr>
+    <th>소스</th><th>키 설정</th><th>호출</th><th>캐시 적중</th><th>최근 성공</th><th>최근 실패</th></tr></thead><tbody>` +
+    ds.sources.map(x => `<tr><td><strong>${esc(x.label)}</strong></td>
+      <td>${x.configured ? '<span class="badge">연결됨</span>' : '<span class="muted">미설정 (샘플 모드)</span>'}</td>
+      <td>${x.calls}회</td><td>${x.cacheHits}회</td>
+      <td>${x.lastSuccessAt ? fmtDate(x.lastSuccessAt) : "-"}</td>
+      <td>${x.lastFailureAt ? fmtDate(x.lastFailureAt) + "<br><span class=\"muted\">" + esc(x.lastError || "") + "</span>" : "-"}</td></tr>`).join("") +
+    `</tbody></table><p class="muted">캐시 유지 시간 ${Math.round(ds.cacheTtlMs / 60000)}분 · 전체 모드: ${ds.anyConfigured ? "실데이터" : "샘플"}</p>`
+    : '<p class="muted">데이터 소스 정보를 불러오지 못했습니다.</p>';
   $("#recentLeads").innerHTML = s.leads.recent.length
     ? s.leads.recent.map(l => `<p><span class="badge">${esc(l.status)}</span>
         <strong>${esc(l.contact || "-")}</strong> ${esc(l.media || l.service || "")}
