@@ -1,0 +1,98 @@
+[
+  {
+    "id": 1,
+    "title": "AI 마케팅 진단",
+    "category": "AI·진단",
+    "type": "free",
+    "price": 0,
+    "listPrice": null
+  },
+  {
+    "id": 2,
+    "title": "매장 진단 리포트",
+    "category": "AI·진단",
+    "type": "fixed",
+    "price": 49000,
+    "listPrice": 79000
+  },
+  {
+    "id": 3,
+    "title": "플레이스 최적화",
+    "category": "플레이스·리뷰",
+    "type": "fixed",
+    "price": 149000,
+    "listPrice": 199000
+  },
+  {
+    "id": 4,
+    "title": "리뷰 관리 코칭 (월)",
+    "category": "플레이스·리뷰",
+    "type": "fixed",
+    "price": 99000,
+    "listPrice": null
+  },
+  {
+    "id": 5,
+    "title": "방송 PPL",
+    "category": "방송·PPL·섭외",
+    "type": "quote",
+    "price": null,
+    "listPrice": null
+  },
+  {
+    "id": 6,
+    "title": "인플루언서 마케팅",
+    "category": "방송·PPL·섭외",
+    "type": "quote",
+    "price": null,
+    "listPrice": null
+  },
+  {
+    "id": 7,
+    "title": "검색 광고 대행 (월)",
+    "category": "광고·홍보",
+    "type": "fixed",
+    "price": 300000,
+    "listPrice": 400000
+  },
+  {
+    "id": 8,
+    "title": "보도자료 배포",
+    "category": "광고·홍보",
+    "type": "fixed",
+    "price": 250000,
+    "listPrice": null
+  },
+  {
+    "id": 9,
+    "title": "숏폼 영상 1편",
+    "category": "제작·개발",
+    "type": "fixed",
+    "price": 29000,
+    "listPrice": 49000
+  },
+  {
+    "id": 10,
+    "title": "상세페이지 제작",
+    "category": "제작·개발",
+    "type": "fixed",
+    "price": 149000,
+    "listPrice": 199000
+  },
+  {
+    "id": 11,
+    "title": "AI 챗봇 구축",
+    "category": "제작·개발",
+    "type": "fixed",
+    "price": 99000,
+    "listPrice": 149000
+  },
+  {
+    "id": 12,
+    "title": "키워드 도구",
+    "category": "도구·정보",
+    "type": "free",
+    "price": 0,
+    "listPrice": null
+  }
+]

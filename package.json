@@ -1,0 +1,1 @@
+{"description":"AI 마케팅 에이전트 웹앱 (벤치마킹 학습용 오리지널 구현)","engines":{"node":">=18"},"license":"MIT","main":"server.js","name":"market-compass","scripts":{"start":"node server.js"},"version":"1.0.0"}

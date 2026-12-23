@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>마켓나침반 | AI 마케팅 에이전트</title>
+<meta name="description" content="매장 진단부터 상품 순위, 광고·섭외까지 마케팅의 방향을 정해주는 AI 에이전트">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><span class="logo">🧭</span><div><strong>마켓나침반</strong><small>AI 마케팅 에이전트</small></div>
+      <button class="icon-btn close-side" id="closeSide" aria-label="메뉴 닫기">✕</button></div>
+    <button class="btn primary full" id="newChat">＋ 새 대화</button>
+    <div class="side-label">사업 유형</div>
+    <div class="biz-chips" id="bizChips"></div>
+    <nav class="side-nav" id="sideNav"></nav>
+    <div class="side-foot">
+      <button class="btn ghost full" data-view="pricing">💳 가격표</button>
+      <button class="btn ghost full" data-view="diagnosis">🔎 매장 진단</button>
+      <button class="btn outline full" id="loginBtn">로그인</button>
+      <p class="tiny">벤치마킹 학습용 데모입니다.<br>실제 서비스·결제와 무관합니다.</p>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn menu-btn" id="openSide" aria-label="메뉴 열기">☰</button>
+      <div class="agent-head"><span class="avatar">🧭</span><div><strong>나침</strong><small>마케팅 에이전트 · 온라인</small></div></div>
+      <span class="top-badge" id="topBizBadge"></span>
+    </header>
+
+    <!-- 채팅 뷰 -->
+    <section class="view active" id="view-chat">
+      <div class="hero" id="hero">
+        <p class="eyebrow">마케팅 에이전트 · 나침</p>
+        <h1 id="heroTitle"></h1>
+        <p class="hero-sub" id="heroSub"></p>
+        <div class="example-grid" id="exampleGrid"></div>
+      </div>
+      <div class="messages" id="messages" aria-live="polite"></div>
+      <form class="composer" id="composer">
+        <input id="chatInput" type="text" autocomplete="off" placeholder="">
+        <button class="btn primary" type="submit">보내기</button>
+      </form>
+      <p class="composer-note">규칙 기반 데모 응답입니다. 실제 AI API 연결 지점은 app.js의 <code>generateReply()</code>입니다.</p>
+    </section>
+
+    <!-- 카탈로그 -->
+    <section class="view" id="view-catalog">
+      <h2>전체 서비스</h2>
+      <p class="view-sub">필요한 마케팅을 골라보세요. 카드에서 바로 상담을 시작할 수 있어요.</p>
+      <input class="search" id="catalogSearch" type="search" placeholder="서비스 검색 (예: 리뷰, PPL, 상세페이지)">
+      <div class="filter-row" id="catalogBizFilter"></div>
+      <div class="filter-row" id="catalogCatFilter"></div>
+      <div class="card-grid" id="catalogGrid"></div>
+      <p class="empty" id="catalogEmpty" hidden>조건에 맞는 서비스가 없어요.</p>
+    </section>
+
+    <!-- 가격표 -->
+    <section class="view" id="view-pricing">
+      <h2>가격표</h2>
+      <p class="view-sub">표시 가격은 부가세 포함 기준입니다. 견적형은 상담 후 확정돼요.</p>
+      <div class="filter-row" id="pricingFilter"></div>
+      <div class="price-list" id="pricingList"></div>
+    </section>
+
+    <!-- 매장 진단 -->
+    <section class="view" id="view-diagnosis">
+      <h2>매장 진단</h2>
+      <p class="view-sub">매장명을 입력하면 샘플 진단 리포트를 보여드려요.</p>
+      <form class="diag-form" id="diagForm">
+        <input id="diagName" type="text" placeholder="매장명을 입력하세요 (예: 경동약령상회)" required>
+        <select id="diagType"><option>음식점·카페</option><option>소매·상점</option><option>미용·뷰티</option><option>학원·교육</option><option>기타</option></select>
+        <button class="btn primary" type="submit">진단하기</button>
+      </form>
+      <div id="diagResult"></div>
+    </section>
+
+    <!-- 방송·PPL 섭외 -->
+    <section class="view" id="view-casting">
+      <h2>방송·PPL·섭외</h2>
+      <p class="view-sub">매체 유형별로 단가 범위를 확인하고 추천을 신청하세요.</p>
+      <div class="filter-row" id="castingFilter"></div>
+      <div class="card-grid" id="castingGrid"></div>
+    </section>
+  </main>
+</div>
+
+<button class="fab" id="fab">💬 상담하기</button>
+<aside class="panel" id="panel" aria-hidden="true">
+  <div class="panel-head"><strong>나침과 상담</strong><button class="icon-btn" id="closePanel" aria-label="상담 패널 닫기">✕</button></div>
+  <div class="messages panel-messages" id="panelMessages"></div>
+  <form class="composer" id="panelComposer">
+    <input id="panelInput" type="text" autocomplete="off" placeholder="메시지를 입력하세요">
+    <button class="btn primary" type="submit">보내기</button>
+  </form>
+</aside>
+
+<div class="modal-wrap" id="modalWrap" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="panel-head"><strong id="modalTitle">추천받기 신청</strong><button class="icon-btn" id="closeModal" aria-label="닫기">✕</button></div>
+    <form id="castingForm">
+      <label>희망 매체<input name="media" id="castingMedia" required></label>
+      <label>예산<select name="budget"><option>100만 원 이하</option><option>100만~300만 원</option><option>300만~1,000만 원</option><option>1,000만 원 이상</option></select></label>
+      <label>희망 일정<input name="schedule" type="text" placeholder="예: 다음 달 중순까지" required></label>
+      <label>연락처<input name="contact" type="text" placeholder="휴대폰 또는 이메일" required></label>
+      <p class="tiny">제출 내용은 이 브라우저에만 저장되고 외부로 전송되지 않습니다.</p>
+      <button class="btn primary full" type="submit">신청 저장하기</button>
+      <p class="form-ok" id="castingOk" hidden></p>
+    </form>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

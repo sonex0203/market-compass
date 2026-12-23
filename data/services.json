@@ -1,0 +1,308 @@
+[
+  {
+    "id": 1,
+    "icon": "🤖",
+    "title": "AI 마케팅 진단",
+    "desc": "사업 현황을 입력하면 우선순위를 정리해 드려요.",
+    "category": "AI·진단",
+    "biz": [
+      "offline",
+      "online",
+      "startup"
+    ],
+    "badges": [
+      "무료"
+    ]
+  },
+  {
+    "id": 2,
+    "icon": "🧭",
+    "title": "AI 추천 노출 점검",
+    "desc": "AI 답변에 우리 브랜드가 나오는지 확인해요.",
+    "category": "AI·진단",
+    "biz": [
+      "offline",
+      "online",
+      "startup"
+    ],
+    "badges": [
+      "NEW"
+    ]
+  },
+  {
+    "id": 3,
+    "icon": "📈",
+    "title": "상품 순위 진단",
+    "desc": "검색 순위와 경쟁 상품을 비교해요.",
+    "category": "AI·진단",
+    "biz": [
+      "online"
+    ],
+    "badges": [
+      "Beta"
+    ]
+  },
+  {
+    "id": 4,
+    "icon": "🗺️",
+    "title": "상권 분석 리포트",
+    "desc": "주변 상권과 유동 인구를 요약해요.",
+    "category": "AI·진단",
+    "biz": [
+      "offline",
+      "startup"
+    ],
+    "badges": []
+  },
+  {
+    "id": 5,
+    "icon": "📍",
+    "title": "플레이스 최적화",
+    "desc": "대표키워드·사진·소개글을 다듬어요.",
+    "category": "플레이스·리뷰",
+    "biz": [
+      "offline"
+    ],
+    "badges": []
+  },
+  {
+    "id": 6,
+    "icon": "⭐",
+    "title": "리뷰 관리 코칭",
+    "desc": "리뷰 답글과 요청 문구를 설계해요.",
+    "category": "플레이스·리뷰",
+    "biz": [
+      "offline",
+      "online"
+    ],
+    "badges": []
+  },
+  {
+    "id": 7,
+    "icon": "📸",
+    "title": "매장 사진 촬영",
+    "desc": "메뉴·공간 사진을 전문가가 촬영해요.",
+    "category": "플레이스·리뷰",
+    "biz": [
+      "offline"
+    ],
+    "badges": []
+  },
+  {
+    "id": 8,
+    "icon": "🧾",
+    "title": "플레이스 광고 세팅",
+    "desc": "지역 광고 초기 세팅값을 잡아드려요.",
+    "category": "플레이스·리뷰",
+    "biz": [
+      "offline"
+    ],
+    "badges": [
+      "NEW"
+    ]
+  },
+  {
+    "id": 9,
+    "icon": "📺",
+    "title": "방송 PPL",
+    "desc": "예능·교양 프로그램 노출을 연결해요.",
+    "category": "방송·PPL·섭외",
+    "biz": [
+      "startup",
+      "online"
+    ],
+    "badges": []
+  },
+  {
+    "id": 10,
+    "icon": "🎙️",
+    "title": "라디오 광고",
+    "desc": "지역·전국 라디오 스팟을 제안해요.",
+    "category": "방송·PPL·섭외",
+    "biz": [
+      "offline",
+      "startup"
+    ],
+    "badges": []
+  },
+  {
+    "id": 11,
+    "icon": "🌟",
+    "title": "연예인 섭외",
+    "desc": "행사·촬영용 섭외를 중개해요.",
+    "category": "방송·PPL·섭외",
+    "biz": [
+      "startup"
+    ],
+    "badges": []
+  },
+  {
+    "id": 12,
+    "icon": "📱",
+    "title": "인플루언서 마케팅",
+    "desc": "업종에 맞는 크리에이터를 매칭해요.",
+    "category": "방송·PPL·섭외",
+    "biz": [
+      "offline",
+      "online",
+      "startup"
+    ],
+    "badges": [
+      "NEW"
+    ]
+  },
+  {
+    "id": 13,
+    "icon": "🎯",
+    "title": "검색 광고 대행",
+    "desc": "키워드 광고 운영을 맡아드려요.",
+    "category": "광고·홍보",
+    "biz": [
+      "online",
+      "startup"
+    ],
+    "badges": []
+  },
+  {
+    "id": 14,
+    "icon": "📣",
+    "title": "SNS 광고 운영",
+    "desc": "인스타·틱톡 광고를 기획·운영해요.",
+    "category": "광고·홍보",
+    "biz": [
+      "offline",
+      "online"
+    ],
+    "badges": []
+  },
+  {
+    "id": 15,
+    "icon": "📰",
+    "title": "보도자료 배포",
+    "desc": "언론 보도자료 작성과 배포를 도와요.",
+    "category": "광고·홍보",
+    "biz": [
+      "startup"
+    ],
+    "badges": []
+  },
+  {
+    "id": 16,
+    "icon": "🏘️",
+    "title": "지역 커뮤니티 홍보",
+    "desc": "동네 채널 홍보 글을 설계해요.",
+    "category": "광고·홍보",
+    "biz": [
+      "offline"
+    ],
+    "badges": [
+      "Beta"
+    ]
+  },
+  {
+    "id": 17,
+    "icon": "🎬",
+    "title": "숏폼 영상 제작",
+    "desc": "촬영 없이 만드는 숏폼 광고 영상.",
+    "category": "제작·개발",
+    "biz": [
+      "offline",
+      "online"
+    ],
+    "badges": []
+  },
+  {
+    "id": 18,
+    "icon": "🖼️",
+    "title": "상세페이지 제작",
+    "desc": "전환을 높이는 상세페이지를 만들어요.",
+    "category": "제작·개발",
+    "biz": [
+      "online"
+    ],
+    "badges": []
+  },
+  {
+    "id": 19,
+    "icon": "🌐",
+    "title": "홈페이지 제작",
+    "desc": "예약·문의가 되는 홈페이지를 구축해요.",
+    "category": "제작·개발",
+    "biz": [
+      "offline",
+      "startup"
+    ],
+    "badges": []
+  },
+  {
+    "id": 20,
+    "icon": "💬",
+    "title": "AI 챗봇 구축",
+    "desc": "문의 자동응답 챗봇을 설치해요.",
+    "category": "제작·개발",
+    "biz": [
+      "offline",
+      "online",
+      "startup"
+    ],
+    "badges": [
+      "NEW"
+    ]
+  },
+  {
+    "id": 21,
+    "icon": "🔤",
+    "title": "키워드 도구",
+    "desc": "검색량과 경쟁도를 조회해요.",
+    "category": "도구·정보",
+    "biz": [
+      "online",
+      "startup"
+    ],
+    "badges": [
+      "무료"
+    ]
+  },
+  {
+    "id": 22,
+    "icon": "💰",
+    "title": "광고비 계산기",
+    "desc": "예산별 예상 노출을 계산해요.",
+    "category": "도구·정보",
+    "biz": [
+      "offline",
+      "online",
+      "startup"
+    ],
+    "badges": [
+      "무료"
+    ]
+  },
+  {
+    "id": 23,
+    "icon": "📚",
+    "title": "마케팅 가이드",
+    "desc": "업종별 실행 가이드를 제공해요.",
+    "category": "도구·정보",
+    "biz": [
+      "offline",
+      "online",
+      "startup"
+    ],
+    "badges": []
+  },
+  {
+    "id": 24,
+    "icon": "🧮",
+    "title": "손익 시뮬레이터",
+    "desc": "객단가·전환율로 매출을 추정해요.",
+    "category": "도구·정보",
+    "biz": [
+      "offline",
+      "online"
+    ],
+    "badges": [
+      "Beta"
+    ]
+  }
+]
