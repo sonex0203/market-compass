@@ -17,6 +17,16 @@ const stripHtml = s => String(s || "").replace(/<[^>]*>/g, "")
 const normalizeName = s => stripHtml(s).replace(/[\s()\[\]·・.,-]/g, "").toLowerCase();
 const clampScore = n => Math.max(5, Math.min(98, Math.round(n)));
 
+/* 2027-01-25부터 검색 API total은 200 초과 시 200으로 반환됩니다.
+   적용일 이후 total이 정확히 200이면 실제 언급량은 200건 이상이라는 뜻이라
+   표기를 그렇게 바꾸고, 점수 산정도 200을 상한으로 맞춰 적용 전후 점수가
+   갑자기 떨어지지 않게 합니다. */
+const TOTAL_CAP = 200;
+const TOTAL_CAP_FROM = Date.UTC(2027, 0, 24, 15, 0, 0); // 2027-01-25 00:00 KST
+const isTotalAtCap = total => total === TOTAL_CAP && Date.now() >= TOTAL_CAP_FROM;
+const formatMentionTotal = total =>
+  isTotalAtCap(total) ? "200건 이상" : Number(total || 0).toLocaleString("ko-KR") + "건";
+
 function createDataSources(env, options){
   env = env || {};
   options = options || {};
@@ -124,20 +134,24 @@ function createDataSources(env, options){
       }));
   }
 
-  /* ---------- 네이버 블로그 검색: 언급 수 / 최근 글 ---------- */
+  /* ---------- 네이버 블로그 검색: 언급 수 / 최근 글 ----------
+     2027-01-25부터 NAVER API HUB 검색 API에서 sort=date(날짜순)가 미제공되고
+     display 최대 20, total 최대 200으로 축소됩니다 (2026-12-24 공지).
+     그래서 정확도순(sim)으로 받아온 뒤 작성일 내림차순으로 다시 정렬하고,
+     최근 글 표본을 확보하려고 display 상한을 20으로 둡니다. */
   function searchBlog(query, display){
     const q = String(query || "").trim();
-    const n = Math.min(10, Math.max(1, display || 5));
+    const n = Math.min(20, Math.max(1, display || 5));
     return callSource("naverBlog", `naverBlog:${q}:${n}`,
       () => naverGet("https://naverapihub.apigw.ntruss.com/search/v1/blog?" +
-                     qs({ query: q, display: n, sort: "date" })),
+                     qs({ query: q, display: n, sort: "sim" })),
       body => ({
         total: Number(body.total) || 0,
         items: (body.items || []).map(it => ({
           title: stripHtml(it.title), link: it.link || "",
           description: stripHtml(it.description), bloggerName: stripHtml(it.bloggername),
           postDate: it.postdate || "", // YYYYMMDD
-        })),
+        })).sort((a, b) => String(b.postDate).localeCompare(String(a.postDate))),
       }));
   }
 
@@ -277,8 +291,10 @@ function buildRealDiagnosis(input){
   const logScore = (count, base, per) =>
     count == null ? null : clampScore(base + Math.log10(count + 1) * per);
 
-  /* 리뷰: 블로그 언급량을 대리 지표로 사용 (실제 리뷰 수는 공개 API로 확인 불가) */
-  const reviewScore = blogTotal != null ? logScore(blogTotal, 18, 22) : sampleOf("리뷰");
+  /* 리뷰: 블로그 언급량을 대리 지표로 사용 (실제 리뷰 수는 공개 API로 확인 불가).
+     total 상한 200에 맞춰 200건 이상이면 만점에 가깝게 봅니다. */
+  const blogTotalCapped = blogTotal != null ? Math.min(blogTotal, TOTAL_CAP) : null;
+  const reviewScore = blogTotalCapped != null ? logScore(blogTotalCapped, 25, 27) : sampleOf("리뷰");
   /* 노출: 지역검색 노출 순위 + 카카오 교차 확인 */
   let exposureScore, exposureDetail;
   if (local && local.ok){
@@ -299,9 +315,9 @@ function buildRealDiagnosis(input){
   exposureScore = clampScore(exposureScore);
   /* 사진: 공개 API로 확인 불가 → 추정 */
   const photoScore = sampleOf("사진");
-  /* SNS: 최근 90일 블로그 글 수 + 전체 언급량 */
+  /* SNS: 정확도순 상위 글 중 최근 90일 글 수(최대 5건까지 반영) + 전체 언급량(상한 200) */
   const snsScore = recentPosts != null
-    ? clampScore(25 + recentPosts * 11 + Math.log10((blogTotal || 0) + 1) * 8)
+    ? clampScore(25 + Math.min(recentPosts, 5) * 11 + Math.log10((blogTotalCapped || 0) + 1) * 8)
     : sampleOf("SNS");
   /* 채널 다양성: 확인된 채널 수 (네이버 플레이스/블로그/카카오/웹문서) */
   const channels = [];
@@ -314,7 +330,7 @@ function buildRealDiagnosis(input){
   const scores = [
     { area: "리뷰", score: reviewScore, basis: blogTotal != null ? "실데이터" : "추정",
       detail: blogTotal != null
-        ? `블로그 언급 ${blogTotal.toLocaleString("ko-KR")}건 기준 대리 지표 (실제 리뷰 수 아님)`
+        ? `블로그 언급 ${formatMentionTotal(blogTotal)} 기준 대리 지표 (실제 리뷰 수 아님)`
         : "블로그 데이터 조회 불가 — 추정값" },
     { area: "노출", score: exposureScore,
       basis: (local && local.ok) || (kakao && kakao.ok) ? "실데이터" : "추정",
@@ -323,7 +339,7 @@ function buildRealDiagnosis(input){
       detail: "사진 수·품질은 공개 API로 확인 불가 — 추정값" },
     { area: "SNS", score: snsScore, basis: recentPosts != null ? "실데이터" : "추정",
       detail: recentPosts != null
-        ? `최근 90일 블로그 글 ${recentPosts}건 (조회 ${blog.data.items.length}건 중)`
+        ? `정확도순 상위 ${blog.data.items.length}건 중 최근 90일 블로그 글 ${recentPosts}건`
         : "블로그 데이터 조회 불가 — 추정값" },
     { area: "채널 다양성", score: channelScore, basis: "실데이터",
       detail: channels.length ? "확인된 채널: " + channels.join(", ") : "확인된 온라인 채널 없음" },
@@ -343,19 +359,21 @@ function buildRealDiagnosis(input){
     cached: !!r.cached, fetchedAt: r.fetchedAt, error: r.ok ? null : (r.error || null),
     summary: !r.ok ? (r.disabled ? "키 미설정으로 조회 안 함" : "조회 실패 — " + (r.error || ""))
       : r.source === "naverLocal" ? `지역검색 결과 ${r.data.total.toLocaleString("ko-KR")}건 중 상위 ${r.data.items.length}건 확인`
-      : r.source === "naverBlog" ? `블로그 언급 ${r.data.total.toLocaleString("ko-KR")}건`
-      : r.source === "naverWeb" ? `웹문서 언급 ${r.data.total.toLocaleString("ko-KR")}건`
+      : r.source === "naverBlog" ? `블로그 언급 ${formatMentionTotal(r.data.total)}`
+      : r.source === "naverWeb" ? `웹문서 언급 ${formatMentionTotal(r.data.total)}`
       : `카카오 장소 ${r.data.total.toLocaleString("ko-KR")}건 중 상위 ${r.data.items.length}건 확인`,
   }));
 
   return { name, type, total, grade, scores, weak, comment,
            sample: false, partial: okResults.length < results.length,
            store, channels,
-           blog: blog && blog.ok ? { total: blogTotal, recentPosts,
+           blog: blog && blog.ok ? { total: blogTotal, totalAtCap: isTotalAtCap(blogTotal),
+                                     recentPosts,
                                      recent: blog.data.items.slice(0, 3) } : null,
-           web: web && web.ok ? { total: webTotal } : null,
+           web: web && web.ok ? { total: webTotal, totalAtCap: isTotalAtCap(webTotal) } : null,
            sources: sourceRows, checkedAt: new Date().toISOString(),
            note: "네이버·카카오 공개 API 조회 결과를 반영한 점수입니다. 사진 등 일부 영역은 추정값이며, 영역별 근거를 함께 표시했습니다." };
 }
 
-module.exports = { createDataSources, buildRealDiagnosis, stripHtml, normalizeName };
+module.exports = { createDataSources, buildRealDiagnosis, stripHtml, normalizeName,
+                   formatMentionTotal, isTotalAtCap };

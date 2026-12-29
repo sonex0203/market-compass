@@ -109,3 +109,31 @@ test("잘못된 키(401)면 오류 폴백 + 상태 기록", async () => {
     local: r, blog: r, kakao: null, web: null, sampleScores: [] });
   assert.equal(diag, null); // 전부 실패 → 호출 쪽 샘플 폴백
 });
+
+test("2027-01-25 검색 API 축소 대응: sort=date 미사용·display 상한·날짜 재정렬·total 상한 점수", async () => {
+  const calls = [];
+  const ds = createDataSources(ENV, { fetchImpl: async url => {
+    calls.push(String(url));
+    // 정확도순 응답이라 옛 글이 먼저 올 수 있음
+    return jsonRes({ total: 200, items: [
+      { title: "옛날 글", link: "", description: "", bloggername: "a", postdate: "20200101" },
+      { title: "최근 글", link: "", description: "", bloggername: "b", postdate: "20261201" },
+    ]});
+  }});
+  const r = await ds.searchBlog("경동약령상회", 100); // 상한 20으로 잘려야 함
+  assert.match(calls[0], /sort=sim/);
+  assert.doesNotMatch(calls[0], /sort=date/);
+  assert.match(calls[0], /display=20/);
+  assert.equal(r.data.items[0].title, "최근 글"); // 작성일 내림차순 재정렬
+
+  // total이 상한(200)이든 그 이상이든 리뷰 점수는 같아야 함 (적용 전후 점수 급락 방지)
+  const mkDiag = total => buildRealDiagnosis({ name: "경동약령상회", type: "소매·상점",
+    local: null, kakao: null, web: null, sampleScores: [],
+    blog: { ok: true, source: "naverBlog", label: "네이버 블로그 검색", configured: true,
+            cached: false, fetchedAt: new Date().toISOString(),
+            data: { total, items: r.data.items } } });
+  const capped = mkDiag(200), uncapped = mkDiag(100000);
+  assert.equal(capped.scores.find(s => s.area === "리뷰").score,
+               uncapped.scores.find(s => s.area === "리뷰").score);
+  assert.ok(capped.scores.find(s => s.area === "리뷰").score >= 85);
+});

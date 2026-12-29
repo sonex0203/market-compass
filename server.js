@@ -246,7 +246,7 @@ async function diagnoseSmart(name, type, opts){
   const wantWeb = opts.biz === "online" || opts.biz === "startup" || /쇼핑|셀러|스토어|브랜드/.test(type || "");
   const [local, blog, kakao, web] = await Promise.all([
     dataSources.searchLocal(name, 5),
-    dataSources.searchBlog(name, 5),
+    dataSources.searchBlog(name, 20), // 날짜순 정렬 미제공(2027-01-25~) 대비 정확도순 20건에서 최근 글 판정
     dataSources.searchKakao(name, 5),
     wantWeb ? dataSources.searchWeb(name, 10) : Promise.resolve(null),
   ]);
